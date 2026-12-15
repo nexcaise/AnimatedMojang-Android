@@ -3,12 +3,12 @@
   "id": "animatedmojang",
   "version": "2.3.2",
   "minecraft_versions": [
-    "1.26.6X.X"
+    "1.26.70"
   ],
   "info": {
     "name": "AnimatedMojang",
     "author": "NexCaise Team",
-    "description": "REQUIRE NMDK!, Animated Mojang Intro native mod powered by NMDK for Minecraft Bedrock Android arm64-v8a.",
+    "description": "REQUIRE MINSA!, Animated Mojang Intro native mod powered by Minsa for Minecraft Bedrock Android arm64-v8a (Minecraft 1.26.70).",
     "homepage_url": "https://github.com/NexCaise/AnimatedMojang-Android",
     "icon": "https://nexcaise.my.id/mc/creeper-logo.png",
     "tags": [

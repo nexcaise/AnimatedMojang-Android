@@ -1,6 +1,6 @@
-# Animated Mojang — NMDK Edition
+# Animated Mojang — Minsa Edition
 
-Native Android ARM64 port of Animated Mojang, using **NMDK** for inline and GOT hooks.
+Native Android ARM64 port of Animated Mojang, using **Minsa** for inline and GOT hooks. Targets Minecraft Bedrock **1.26.70**.
 
 ## Features
 
@@ -9,23 +9,23 @@ Native Android ARM64 port of Animated Mojang, using **NMDK** for inline and GOT 
 - Main-menu-only cave rendering (paused in-world); the replacement logo also shows on pause_screen and the world saving/loading progress screens.
 - Progressive title texture upload and GPU resource eviction.
 - EGL context-loss recovery and render-thread GL resource cleanup.
-- NMDK signature-scanned inline hooks and NMDK GOT hooks for graphics entry points.
+- Minsa signature-scanned inline hooks and Minsa GOT hooks for graphics entry points.
 - No resource pack required.
 
 ## Compatibility
 
 | Item | Supported configuration |
 |---|---|
-| Minecraft Bedrock | No exact-version gate; each native hook requires a matching signature |
+| Minecraft Bedrock | 1.26.70 (no exact-version gate; each native hook requires a matching signature) |
 | Android | API 28 or newer |
 | ABI | `arm64-v8a` |
 | Graphics | OpenGL ES 3.x / EGL |
-| Hook framework | NMDK (bundled) |
+| Hook framework | Minsa (headers and link-time stub bundled; the runtime is provided by the launcher/loader) |
 | Package | LeviPack |
 
-The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. Virtual functions (eleven targets) are located with NMDK's virtual functions Resolver by one fixed class vtable symbol + slot index; the other twelve use one fixed signature each. There are no fallback candidates: all values target Minecraft 1.26.62 (build 2662). NMDK's `resolveSignatures()` resolves all declared patterns against the executable region of `libminecraftpe.so` in one API call. Each function has exactly one pattern or one vtable slot; if it does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects a newer build, but the fixed values target 1.26.62 only.
+The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. All 23 engine targets use one fixed byte signature each; there are no fallback candidates and no vtable (symbol + slot index) targets. The RTTI names of the hooked classes are stripped from `libminecraftpe.so` 1.26.70, so Minsa's RTTI-based vtable lookup cannot find them; the eleven virtual functions are matched by the prologue of their own implementation instead. Minsa's `resolveSignatures()` resolves all declared patterns against the executable region of `libminecraftpe.so` in one API call. If a pattern does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects another build, but the fixed values target 1.26.70 only.
 
-Patterns and vtable slots were checked against Minecraft 1.26.52 and 1.26.62 `libminecraftpe.so` builds (static analysis only, not an on-device run). Compatibility remains **signature/slot-dependent, not version-guaranteed**. A build such as 1.26.60+ can use the existing patterns when the relevant machine code still matches. When Mojang changes a function, add a newly derived and verified pattern to that function's array in `src/client/Signatures.h`; no per-version RVA table or edit in `Client.cpp` is needed.
+All 23 patterns were checked against the 1.26.70 `libminecraftpe.so` (static analysis only, not an on-device run): each one matches exactly once and at the intended function entry. 22 of them were derived from, and cross-checked against, the 1.26.66 build as well. Compatibility remains **signature-dependent, not version-guaranteed**. When Mojang changes a function, replace that function's pattern in `src/client/Signatures.h`; no per-version RVA table or edit in `Client.cpp` is needed.
 
 ## Project layout
 
@@ -39,7 +39,7 @@ Patterns and vtable slots were checked against Minecraft 1.26.52 and 1.26.62 `li
 │   ├── runtime/         # Minimal Android/host logger
 │   └── scene/           # Cave camera, mesh, atlas and GLES renderer
 ├── include/             # Used header-only dependencies and GLES/EGL headers
-├── vendor/nmdk/         # NMDK headers and arm64-v8a runtime
+├── vendor/minsa/        # Minsa headers and arm64-v8a link-time libraries
 ├── resources/           # Cave data and title textures
 ├── config/              # Default mod configuration
 ├── tests/host/          # Host-side renderer and mesh tests
@@ -48,7 +48,7 @@ Patterns and vtable slots were checked against Minecraft 1.26.52 and 1.26.62 `li
 
 ## Build
 
-Requirements: Android NDK with CMake toolchain, CMake 3.22+, Ninja, Python 3. The supplied NMDK binary is arm64-v8a, so other ABIs are rejected.
+Requirements: Android NDK with CMake toolchain, CMake 3.22+, Ninja, Python 3. The supplied Minsa binary is arm64-v8a, so other ABIs are rejected.
 
 ```bash
 cmake -S . -B build -G Ninja \
@@ -61,11 +61,11 @@ cmake --build build --parallel
 tools/make_levipack.sh build/libAnimatedMojang.so dist/animated_mojang.levipack
 ```
 
-Or run `./package_mod.sh` in an Android NDK environment. The package contains `libAnimatedMojang.so`, `manifest.json`, `config/`, `resources/`, and `icon.png`. It does **not** contain `libnmdk.so`: the mod links against NMDK at build time only, and the runtime (launcher/loader) must already provide `libnmdk.so`.
+Or run `./package_mod.sh` in an Android NDK environment. The package contains `libAnimatedMojang.so`, `manifest.json`, `config/`, `resources/`, and `icon.png`. It does **not** contain `libminsa.so` or `libfmod.so`: the mod links against Minsa at build time only, and the runtime (launcher/loader) must already provide `libminsa.so`.
 
 ## Host tests
 
-The host suite validates CPU-side mesh/atlas processing and renderer robustness. It does **not** emulate Minecraft, validate the game's function signatures, test NMDK trampolines, or replace an on-device test.
+The host suite validates CPU-side mesh/atlas processing and renderer robustness. It does **not** emulate Minecraft, validate the game's function signatures, test Minsa trampolines, or replace an on-device test.
 
 ```bash
 tests/host/run.sh
@@ -87,10 +87,10 @@ The active configuration is `config/config.json`:
 
 ## Hook policy
 
-- `nmdk::library::base()` obtains the loaded `libminecraftpe.so` base address.
-- `nmdk::signature::resolveSignatures()` resolves all patterns declared in `src/client/Signatures.h` in one API call; `firstMatch()` selects the first matching variant per function.
-- `nmdk::hook::hook()` installs resolved inline hooks.
-- `nmdk::hook::hookGOT()` installs the `glClear`, `glColorMask`, and `eglSwapBuffers` relocation hooks.
+- `minsa::memory::moduleBase()` obtains the loaded `libminecraftpe.so` base address.
+- `minsa::memory::resolveSignatures()` resolves all patterns declared in `src/client/Signatures.h` in one API call.
+- `minsa::memory::hook()` installs resolved inline hooks.
+- `minsa::memory::hookGOT()` installs the `glClear`, `glColorMask`, and `eglSwapBuffers` relocation hooks.
 - AArch64 and module-loaded checks remain mandatory. There is no exact Minecraft version or Build ID gate.
 - A missing signature skips only that hook; other hooks are still attempted.
 - Hook installation is one-shot per process. Disable/enable does not chain duplicate trampolines.

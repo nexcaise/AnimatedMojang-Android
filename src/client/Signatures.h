@@ -5,9 +5,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
-#include <nmdk/NMDK.hpp>
+#include "minsa/api/memory/Memory.h"
+#include "minsa/api/memory/Signature.h"
 
 namespace animated_mojang::client::signatures {
 
@@ -17,13 +19,21 @@ inline constexpr std::string_view GlColorMask = "glColorMask";
 inline constexpr std::string_view EglSwapBuffers = "eglSwapBuffers";
 
 // ---------------------------------------------------------------------------
-// FIXED targets for Minecraft Bedrock Android arm64-v8a 1.26.62 (build 2662).
-// Every function has exactly ONE signature or ONE (vtable symbol, slot index);
-// there are no fallback candidates. When a game update moves something, the
-// hook is skipped and the reason is written to the log; edit the value here.
+// FIXED targets for Minecraft Bedrock Android arm64-v8a 1.26.70.
+// Every function has exactly ONE byte signature; there are no fallback
+// candidates. When a game update moves something, that hook is skipped and
+// the reason is written to the log; edit the value here.
+//
+// Why no vtable (class symbol + slot index) targets any more: the RTTI names of
+// the hooked classes are stripped from libminecraftpe.so 1.26.70, so Minsa's
+// RTTI-based vtable lookup (minsa::memory::findVtable / vtableSlot()) cannot find
+// them. The eleven virtual functions are therefore matched by the byte pattern of
+// their own prologue. Branch, adrp and literal-load instructions are wildcarded
+// because their encoding depends on the position of the code.
 // ---------------------------------------------------------------------------
 
-// Non-virtual functions (std::function lambda bodies etc.): byte signatures.
+// ---- Lambda bodies / free functions ---------------------------------------
+
 inline constexpr std::string_view GetTechStack =
     R"sig(FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 F4 03 01 AA F5 03 00 AA ?? ?? ?? 94 20 01 00 B4 F3 03 00 AA 00 1C 40 F9 40 01 00 B4)sig";
 
@@ -61,42 +71,69 @@ inline constexpr std::string_view MenuExit =
 // Every OreUI page push funnels through here (Profile, Inbox, Social drawer, Achievements, ...),
 // including pages that have no dedicated StartMenu button handler. The first argument after
 // `this` is the route string ("/inbox", "/profile", "/friends-drawer", ...).
+// 1.26.70 changed the register allocation of the prologue (tpidr_el0 now lives in x22), so the two
+// registers that differ between builds are wildcarded here.
+
 inline constexpr std::string_view RouteNavigate =
-    R"sig(FF 83 06 D1 FD 7B 16 A9 FC 5F 17 A9 F6 57 18 A9 F4 4F 19 A9 FD 83 05 91 57 D0 3B D5 F4 03 00 AA F5 03 02 2A E8 16 40 F9 A8 83 1F F8 00 38 40 F9 08 00 40 F9 09 0D 40 F9 E8 63 00 91 20 01 3F D6 80 3A 40 F9 08 00 40 F9 08 11 40 F9 E1 63 00 91)sig";
+    R"sig(FF 83 06 D1 FD 7B 16 A9 FC 5F 17 A9 F6 57 18 A9 F4 4F 19 A9 FD 83 05 91 ?? D0 3B D5 F4 03 00 AA F5 03 02 2A ?? 16 40 F9 A8 83 1F F8 00 38 40 F9 08 00 40 F9 09 0D 40 F9 E8 63 00 91 20 01 3F D6 80 3A 40 F9 08 00 40 F9 08 11 40 F9 E1 63 00 91)sig";
 
-// Virtual functions: NMDK virtual functions Resolver (nmdk::vtable::resolveFunction).
-// symbol = Itanium vtable symbol ("_ZTV" + mangled class name), located through RTTI.
-// index  = 0-based slot after the typeinfo pointer; a virtual destructor uses 2 slots
-//          (slot order follows LeviLamina's declaration order of the class chain).
-struct VirtualHook {
-    std::string_view symbol;
-    std::size_t index;
-};
+// ---- Virtual functions (matched by the prologue of their implementation) -----
 
-inline constexpr VirtualHook StartMenuOnOpen{"_ZTV25StartMenuScreenController", 7};
-inline constexpr VirtualHook StartMenuTick{"_ZTV25StartMenuScreenController", 3};
-inline constexpr VirtualHook ProgressBar{"_ZTV19ProgressBarRenderer", 17};
-inline constexpr VirtualHook InGameHud{"_ZTV16InGamePlayScreen", 20};
-inline constexpr VirtualHook LeaveGame{"_ZTV14ClientInstance", 15};
-// ClientInstance::update(bool isInitFinished, bool allowGameUpdate) -> bool (hooked: saves the ClientInstance).
-inline constexpr VirtualHook ClientUpdate{"_ZTV14ClientInstance", 24};
-// ClientInstance::getScreenName() const -> std::string (only resolved, called through the saved instance).
-inline constexpr VirtualHook ClientGetScreenName{"_ZTV14ClientInstance", 244};
-inline constexpr VirtualHook Panorama{"_ZTV16PanoramaRenderer", 17};
-inline constexpr VirtualHook Cubemap{"_ZTV23CubemapBackgroundScreen", 20};
-inline constexpr VirtualHook DirectoryPack{"_ZTV27DirectoryPackAccessStrategy", 9};
-inline constexpr VirtualHook ZipPack{"_ZTV21ZipPackAccessStrategy", 9};
+// StartMenuScreenController::onOpen
+inline constexpr std::string_view StartMenuOnOpen =
+    R"sig(FF 03 03 D1 FD 7B 07 A9 F9 43 00 F9 F8 5F 09 A9 F6 57 0A A9 F4 4F 0B A9 FD C3 01 91 56 D0 3B D5 ?? ?? ?? ?? B5 82 11 91 C8 16 40 F9 F3 03 00 AA E0 03 15 AA A8 83 1F F8 ?? ?? ?? ?? ?? ?? ?? ??)sig";
+
+// StartMenuScreenController::tick
+inline constexpr std::string_view StartMenuTick =
+    R"sig(FD 7B BA A9 FC 6F 01 A9 FA 67 02 A9 F8 5F 03 A9 F6 57 04 A9 F4 4F 05 A9 FD 03 00 91 FF 43 16 D1 57 D0 3B D5 F3 03 00 AA E8 16 40 F9 A8 83 1E F8 08 84 6B 39 ?? ?? ?? ?? 60 F2 44 F9 E8 03 0B 91)sig";
+
+// ProgressBarRenderer::render
+inline constexpr std::string_view ProgressBar =
+    R"sig(FF 03 05 D1 EF 3B 0A 6D ED 33 0B 6D EB 2B 0C 6D E9 23 0D 6D FD 7B 0E A9 FC 6F 0F A9 FA 67 10 A9 F8 5F 11 A9 F6 57 12 A9 F4 4F 13 A9 FD 83 03 91 55 D0 3B D5 F8 03 00 AA E0 03 03 AA A8 16 40 F9)sig";
+
+// InGamePlayScreen::render
+inline constexpr std::string_view InGameHud =
+    R"sig(FF C3 01 D1 FD 7B 03 A9 F8 5F 04 A9 F6 57 05 A9 F4 4F 06 A9 FD C3 00 91 58 D0 3B D5 F4 03 02 AA F3 03 01 AA 08 17 40 F9 F5 03 00 AA A8 83 1F F8 ?? ?? ?? ?? 08 41 0B 91 08 FD DF 08 ?? ?? ?? ??)sig";
+
+// ClientInstance::requestLeaveGame(bool, bool)
+inline constexpr std::string_view LeaveGame =
+    R"sig(FF C3 04 D1 FD 7B 0E A9 FC 67 0F A9 F8 5F 10 A9 F6 57 11 A9 F4 4F 12 A9 FD 83 03 91 58 D0 3B D5 F7 03 02 2A F5 03 00 AA 08 17 40 F9 F4 03 01 2A A8 83 1F F8 08 B0 40 F9 ?? ?? ?? ?? 08 01 40 39)sig";
+
+// ClientInstance::update(bool, bool) -> bool
+inline constexpr std::string_view ClientUpdate =
+    R"sig(E8 0F 19 FC FD 7B 01 A9 FC 6F 02 A9 FA 67 03 A9 F8 5F 04 A9 F6 57 05 A9 F4 4F 06 A9 FD 43 00 91 FF 03 13 D1 59 D0 3B D5 DA 1B 98 52 F5 03 02 2A 28 17 40 F9 F4 03 01 2A F3 03 00 AA BA D5 BB 72)sig";
+
+// ClientInstance::getScreenName() const -> std::string (only resolved, called through the saved instance)
+inline constexpr std::string_view ClientGetScreenName =
+    R"sig(FF 03 01 D1 FD 7B 02 A9 F4 4F 03 A9 FD 83 00 91 54 D0 3B D5 F3 03 08 AA E8 03 00 91 89 16 40 F9 A9 83 1F F8 09 00 40 F9 29 4D 43 F9 20 01 3F D6 E8 03 40 F9 ?? ?? ?? ?? 08 01 40 39 ?? ?? ?? ?? E0 0B 40 F9 08 00 40 F9 09 B5 40 F9 E8 03 13 AA)sig";
+
+// PanoramaRenderer::render
+inline constexpr std::string_view Panorama =
+    R"sig(ED 33 B7 6D EB 2B 01 6D E9 23 02 6D FD 7B 03 A9 FC 23 00 F9 FA 67 05 A9 F8 5F 06 A9 F6 57 07 A9 F4 4F 08 A9 FD C3 00 91 FF 83 13 D1 59 D0 3B D5 F3 03 00 AA E0 03 03 AA 28 17 40 F9 F4 03 03 AA)sig";
+
+// CubemapBackgroundScreen::render
+inline constexpr std::string_view Cubemap =
+    R"sig(FF 83 03 D1 FD 7B 08 A9 FC 6F 09 A9 FA 67 0A A9 F8 5F 0B A9 F6 57 0C A9 F4 4F 0D A9 FD 03 02 91 5B D0 3B D5 ?? ?? ?? ?? D6 E2 0D 91 68 17 40 F9 F4 03 00 AA DC 1B 98 52 E0 03 16 AA F3 03 01 AA)sig";
+
+// DirectoryPackAccessStrategy::getAsset
+inline constexpr std::string_view DirectoryPack =
+    R"sig(FD 7B BB A9 FC 67 01 A9 F8 5F 02 A9 F6 57 03 A9 F4 4F 04 A9 FD 03 00 91 FF 07 40 D1 FF 43 02 D1 58 D0 3B D5 F3 03 02 AA F5 03 01 AA 08 17 40 F9 F4 03 00 AA A8 83 1F F8 ?? ?? ?? ?? 88 02 40 F9)sig";
+
+// ZipPackAccessStrategy::getAsset
+inline constexpr std::string_view ZipPack =
+    R"sig(FD 7B BC A9 FC 5F 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 03 00 91 FF C3 10 D1 57 D0 3B D5 F4 03 02 AA F5 03 01 AA E8 16 40 F9 F3 03 00 AA A8 83 1F F8 48 00 40 39 ?? ?? ?? ?? 9F 02 00 79 ?? ?? ?? ??)sig";
 
 // Result of resolving one hook target. On failure `address` is 0 and `failure`
 // holds a human readable reason that Client.cpp writes to the log.
 struct Resolution {
-    nmdk::memory::Address address = 0;
+    minsa::memory::Address address = 0;
     std::string source;   // how it was found (for the success log)
     std::string failure;  // why it was not found (for the failure log)
     explicit operator bool() const noexcept { return address != 0; }
 };
 
 struct Resolved {
+
     Resolution getTechStack;
     Resolution playButton;
     Resolution settingsButton;
@@ -124,6 +161,7 @@ struct Resolved {
     std::size_t matchedCount() const noexcept {
         std::size_t count = 0;
         for (const auto* r : {
+
             &getTechStack,
             &playButton,
             &settingsButton,
@@ -163,32 +201,13 @@ inline Resolution resolveSignature(AddressMap const& addresses, std::string_view
         return r;
     }
     r.failure = "signature not found in the executable region of " + std::string(MinecraftLibrary)
-        + " (game build differs from 1.26.62 or the code changed). Pattern: " + std::string(pattern);
-    return r;
-}
-
-inline Resolution resolveVirtual(std::string_view library, VirtualHook const& hook) {
-    Resolution r;
-    const auto slot = std::to_string(hook.index);
-    void** vtable = nmdk::vtable::findVtable(library, hook.symbol);
-    if (!vtable) {
-        r.failure = "vtable not found: no exported symbol or RTTI typeinfo for " + std::string(hook.symbol)
-            + " in " + std::string(library) + " (class renamed/removed or RTTI stripped)";
-        return r;
-    }
-    const auto address = nmdk::vtable::resolveFunction(hook.symbol, hook.index, library);
-    if (!address) {
-        r.failure = "vtable " + std::string(hook.symbol) + " found but slot " + slot
-            + " is null or unreadable (slot index moved or vtable is shorter)";
-        return r;
-    }
-    r.address = address;
-    r.source = "vtable " + std::string(hook.symbol) + " slot " + slot;
+        + " (game build differs from 1.26.70 or the code changed). Pattern: " + std::string(pattern);
     return r;
 }
 
 inline Resolved resolveAll(std::string_view library) {
     const std::vector<std::string_view> patterns{
+
         GetTechStack,
         PlayButton,
         SettingsButton,
@@ -200,14 +219,27 @@ inline Resolved resolveAll(std::string_view library) {
         FeedbackButton,
         SignInButton,
         MenuExit,
-        RouteNavigate
+        RouteNavigate,
+        StartMenuOnOpen,
+        StartMenuTick,
+        ProgressBar,
+        InGameHud,
+        LeaveGame,
+        ClientUpdate,
+        ClientGetScreenName,
+        Panorama,
+        Cubemap,
+        DirectoryPack,
+        ZipPack
+
     };
-    const auto addresses = nmdk::signature::resolveSignatures(
+    const auto addresses = minsa::memory::resolveSignatures(
         library,
         std::span<const std::string_view>{patterns.data(), patterns.size()},
-        nmdk::memory::Scan::Executable);
+        minsa::memory::Scan::Executable);
 
     Resolved result;
+
     result.getTechStack = resolveSignature(addresses, GetTechStack);
     result.playButton = resolveSignature(addresses, PlayButton);
     result.settingsButton = resolveSignature(addresses, SettingsButton);
@@ -220,17 +252,17 @@ inline Resolved resolveAll(std::string_view library) {
     result.signInButton = resolveSignature(addresses, SignInButton);
     result.menuExit = resolveSignature(addresses, MenuExit);
     result.routeNavigate = resolveSignature(addresses, RouteNavigate);
-    result.startMenuOnOpen = resolveVirtual(library, StartMenuOnOpen);
-    result.startMenuTick = resolveVirtual(library, StartMenuTick);
-    result.progressBar = resolveVirtual(library, ProgressBar);
-    result.inGameHud = resolveVirtual(library, InGameHud);
-    result.leaveGame = resolveVirtual(library, LeaveGame);
-    result.clientUpdate = resolveVirtual(library, ClientUpdate);
-    result.clientGetScreenName = resolveVirtual(library, ClientGetScreenName);
-    result.panorama = resolveVirtual(library, Panorama);
-    result.cubemap = resolveVirtual(library, Cubemap);
-    result.directoryPack = resolveVirtual(library, DirectoryPack);
-    result.zipPack = resolveVirtual(library, ZipPack);
+    result.startMenuOnOpen = resolveSignature(addresses, StartMenuOnOpen);
+    result.startMenuTick = resolveSignature(addresses, StartMenuTick);
+    result.progressBar = resolveSignature(addresses, ProgressBar);
+    result.inGameHud = resolveSignature(addresses, InGameHud);
+    result.leaveGame = resolveSignature(addresses, LeaveGame);
+    result.clientUpdate = resolveSignature(addresses, ClientUpdate);
+    result.clientGetScreenName = resolveSignature(addresses, ClientGetScreenName);
+    result.panorama = resolveSignature(addresses, Panorama);
+    result.cubemap = resolveSignature(addresses, Cubemap);
+    result.directoryPack = resolveSignature(addresses, DirectoryPack);
+    result.zipPack = resolveSignature(addresses, ZipPack);
     return result;
 }
 

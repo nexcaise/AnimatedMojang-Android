@@ -6,21 +6,21 @@
 - Android API 28 or newer.
 - A loader that can load a native mod exposing `PLGetModRegistration` or `JNI_OnLoad`.
 
-The runtime is not pinned to Minecraft 1.26.52 or any other exact game version. It checks for known function signatures in the loaded `libminecraftpe.so`; only successfully resolved functions receive hooks. Newer versions, including 1.26.60+, can be supported by adding verified patterns to `src/client/Signatures.h` when Mojang changes the machine code.
+The fixed signatures in `src/client/Signatures.h` target Minecraft 1.26.70. The runtime has no exact-version gate: it checks for the known function signatures in the loaded `libminecraftpe.so`, and only successfully resolved functions receive hooks. Other versions can be supported by replacing the patterns with verified ones when Mojang changes the machine code.
 
 ## 2. Install
 
 1. Build or obtain `animated_mojang.levipack`.
 2. Import it through the mod import page in LeviLauncher/LeviLaunchroid.
-3. Ensure `libAnimatedMojang.so` is present in the mod directory after extraction. `libnmdk.so` is not in the package; NMDK must be provided by your launcher/loader.
+3. Ensure `libAnimatedMojang.so` is present in the mod directory after extraction. `libminsa.so` is not in the package; Minsa must be provided by your launcher/loader.
 4. Enable the mod and launch the target Minecraft build.
-5. Check the mod log for `Installing NMDK hooks using executable signatures` and inspect any `NMDK signature not found` warnings.
+5. Check the mod log for `installing Minsa hooks` and inspect any `Hook FAILED` / `signature not found` messages.
 
-A missing signature means the function's current machine code does not match the patterns bundled with this source. Do not replace it with an unverified RVA. Extract a pattern from the exact target binary, verify its uniqueness and function boundary, then add it to the corresponding array in `src/client/Signatures.h`.
+A missing signature means the function's current machine code does not match the patterns bundled with this source. Do not replace it with an unverified RVA. Extract a pattern from the exact target binary, verify its uniqueness and function boundary, then add it to the corresponding constant in `src/client/Signatures.h`.
 
 ## 3. Build from source
 
-The NMDK arm64-v8a headers and runtime are vendored in `vendor/nmdk/`.
+The Minsa arm64-v8a headers and link-time libraries (`libminsa.so`, `libfmod.so`) are vendored in `vendor/minsa/`.
 
 ```bash
 cmake -S . -B build -G Ninja \
@@ -41,19 +41,19 @@ tools/make_levipack.sh build/libAnimatedMojang.so dist/animated_mojang.levipack
 tests/host/run.sh
 ```
 
-These tests exercise CPU-side mesh/atlas handling and renderer robustness. They do not validate Minecraft function signatures, NMDK trampolines, loader integration, or runtime behaviour inside Minecraft.
+These tests exercise CPU-side mesh/atlas handling and renderer robustness. They do not validate Minecraft function signatures, Minsa trampolines, loader integration, or runtime behaviour inside Minecraft.
 
 ## 5. Hook integration notes
 
-- `nmdk::library::base("libminecraftpe.so")` resolves the loaded game module.
-- `nmdk::signature::resolveSignatures()` resolves all patterns declared in the single header `src/client/Signatures.h` in one API call; the header selects the first matching variant for each function.
+- `minsa::memory::moduleBase("libminecraftpe.so")` resolves the loaded game module.
+- `minsa::memory::resolveSignatures()` resolves all patterns declared in the single header `src/client/Signatures.h` in one API call; each function has exactly one pattern.
 - All inline hook patterns and graphics GOT symbol names are centralized in that header.
-- `nmdk::hook::hook()` installs inline hooks; `nmdk::hook::hookGOT()` installs graphics symbol hooks.
+- `minsa::memory::hook()` installs inline hooks; `minsa::memory::hookGOT()` installs graphics symbol hooks.
 - The AArch64 architecture and loaded-module checks are retained. There is no version string, GNU Build ID allowlist, or hardcoded game RVA check.
 - If a function signature is missing, that hook is skipped while other hooks are still attempted.
 - Hook installation is one-shot per process. Disable/enable does not chain duplicate trampolines.
 
-When supporting a new game version, append a verified pattern to the appropriate array in `Signatures.h`. No version-specific offset table or edits to `Client.cpp` should be necessary. Verify against that version's actual `libminecraftpe.so` that each pattern resolves exactly once and points to the intended function entry point before release.
+When supporting a new game version, replace the pattern of each function that no longer resolves in `Signatures.h`. No version-specific offset table or edits to `Client.cpp` should be necessary. Verify against that version's actual `libminecraftpe.so` that each pattern resolves exactly once and points to the intended function entry point before release.
 
 ## 6. Package contents
 

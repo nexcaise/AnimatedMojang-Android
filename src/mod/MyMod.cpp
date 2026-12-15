@@ -89,7 +89,7 @@ bool MyMod::load() {
     if (mLoaded) return true;
     mLoaded = true;
 
-    mLogger.info("Loading Animated Mojang through NMDK.");
+    mLogger.info("Loading Animated Mojang through Minsa.");
 
     const auto candidates = findModDirectories();
     if (!candidates.empty()) {

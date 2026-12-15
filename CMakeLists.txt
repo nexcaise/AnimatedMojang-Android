@@ -5,18 +5,19 @@ if(NOT ANDROID)
     message(FATAL_ERROR "Animated Mojang is an Android arm64-v8a native mod. Configure with the Android NDK toolchain.")
 endif()
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
-    message(FATAL_ERROR "Only arm64-v8a is supported by the supplied NMDK binary.")
+    message(FATAL_ERROR "Only arm64-v8a is supported by the supplied Minsa binary.")
 endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(NMDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nmdk" CACHE PATH "NMDK distribution root")
-set(NMDK_INCLUDE_DIR "${NMDK_ROOT}/include")
-set(NMDK_LIBRARY "${NMDK_ROOT}/libs/${ANDROID_ABI}/libnmdk.so")
-if(NOT EXISTS "${NMDK_INCLUDE_DIR}/nmdk/NMDK.hpp" OR NOT EXISTS "${NMDK_LIBRARY}")
-    message(FATAL_ERROR "NMDK headers or ${NMDK_LIBRARY} are missing.")
+set(MINSA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/minsa" CACHE PATH "Minsa distribution root")
+set(MINSA_INCLUDE_DIR "${MINSA_ROOT}/include")
+set(MINSA_LIBRARY_DIR "${MINSA_ROOT}/libs/${ANDROID_ABI}")
+set(MINSA_LIBRARY "${MINSA_LIBRARY_DIR}/libminsa.so")
+if(NOT EXISTS "${MINSA_INCLUDE_DIR}/minsa/api/Minsa.h" OR NOT EXISTS "${MINSA_LIBRARY}")
+    message(FATAL_ERROR "Minsa headers or ${MINSA_LIBRARY} are missing.")
 endif()
 
 find_library(ANDROID_LOG_LIBRARY log REQUIRED)
@@ -40,7 +41,7 @@ endif()
 target_include_directories(AnimatedMojang PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${NMDK_INCLUDE_DIR}"
+    "${MINSA_INCLUDE_DIR}"
 )
 
 target_compile_options(AnimatedMojang PRIVATE
@@ -62,10 +63,12 @@ target_link_options(AnimatedMojang PRIVATE
     -Wl,-z,relro
     -Wl,-z,now
     "-Wl,-rpath,\$ORIGIN"
+    # libminsa.so depends on libfmod.so; it is only needed to resolve the link, not packaged.
+    "-Wl,-rpath-link,${MINSA_LIBRARY_DIR}"
 )
 
 target_link_libraries(AnimatedMojang PRIVATE
-    "${NMDK_LIBRARY}"
+    "${MINSA_LIBRARY}"
     "${ANDROID_LOG_LIBRARY}"
     "${ANDROID_DL_LIBRARY}"
     "${ANDROID_GLES_LIBRARY}"

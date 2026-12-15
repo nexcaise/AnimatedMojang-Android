@@ -16,7 +16,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
-#include <nmdk/NMDK.hpp>
+#include "minsa/api/Minsa.h"
 
 #include "PathView.h"
 #include "animation/Timeline.h"
@@ -465,7 +465,7 @@ static std::uintptr_t Hooked_Router_navigate(void* self, std::string const* rout
 
 // 2m. ClientInstance::update(isInitFinished, allowGameUpdate) -> bool
 // Saves the ClientInstance (only once the game finished initializing) and, after the real update, asks
-// ClientInstance::getScreenName() (vtable slot) for the current screen so pause_screen and
+// ClientInstance::getScreenName() (resolved by its own signature) for the current screen so pause_screen and
 // modal_progress_screen can show the replacement logo.
 using ClientUpdateFn = bool (*)(void*, bool, bool);
 static ClientUpdateFn sOriginalClientUpdate = nullptr;
@@ -801,11 +801,11 @@ static EGLBoolean Hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     return sOriginalEglSwapBuffers ? sOriginalEglSwapBuffers(dpy, surf) : EGL_TRUE;
 }
 
-// Hook failures are always logged with the reason (unresolved target, nmdk::hook error, GOT error).
+// Hook failures are always logged with the reason (unresolved target, minsa::memory::hook error, GOT error).
 static std::vector<std::string> sFailedHooks;
 
 template <typename Detour, typename Function>
-bool installInlineHook(nmdk::memory::Address moduleBase, const char* name,
+bool installInlineHook(minsa::memory::Address moduleBase, const char* name,
                        signatures::Resolution const& resolution, Detour detour, Function& original) {
     if (!resolution) {
         logger().error("Hook FAILED [", name, "]: target not resolved - ", resolution.failure);
@@ -814,22 +814,22 @@ bool installInlineHook(nmdk::memory::Address moduleBase, const char* name,
     }
     const auto target = resolution.address;
 
-    nmdk::memory::Address trampoline = 0;
-    const auto result = nmdk::hook::hook(
+    minsa::memory::Address trampoline = 0;
+    const auto result = minsa::memory::hook(
         target,
-        reinterpret_cast<nmdk::memory::Address>(detour),
+        reinterpret_cast<minsa::memory::Address>(detour),
         &trampoline
     );
-    // nmdk::hook::hook: 0 = success, -1 = failure.
+    // minsa::memory::hook: 0 = success, -1 = failure.
     if (result != 0) {
-        logger().error("Hook FAILED [", name, "]: nmdk::hook::hook returned ", result, " (expected 0) for target ",
+        logger().error("Hook FAILED [", name, "]: minsa::memory::hook returned ", result, " (expected 0) for target ",
                        reinterpret_cast<void*>(target), " (", resolution.source,
                        "); address not hookable, already hooked incompatibly, or out of trampoline range");
-        sFailedHooks.push_back(std::string(name) + ": nmdk::hook::hook returned " + std::to_string(result));
+        sFailedHooks.push_back(std::string(name) + ": minsa::memory::hook returned " + std::to_string(result));
         return false;
     }
     if (trampoline == 0) {
-        logger().error("Hook FAILED [", name, "]: nmdk::hook::hook succeeded (", result, ") but produced no trampoline for target ",
+        logger().error("Hook FAILED [", name, "]: minsa::memory::hook succeeded (", result, ") but produced no trampoline for target ",
                        reinterpret_cast<void*>(target), " (", resolution.source, ")");
         sFailedHooks.push_back(std::string(name) + ": no trampoline");
         return false;
@@ -843,15 +843,15 @@ bool installInlineHook(nmdk::memory::Address moduleBase, const char* name,
 
 template <typename Detour, typename Function>
 bool installGotHook(const char* name, const char* symbol, Detour detour, Function& original) {
-    nmdk::memory::Address trampoline = 0;
-    const bool installed = nmdk::hook::hookGOT(
+    minsa::memory::Address trampoline = 0;
+    const bool installed = minsa::memory::hookGOT(
         signatures::MinecraftLibrary,
         symbol,
-        reinterpret_cast<nmdk::memory::Address>(detour),
+        reinterpret_cast<minsa::memory::Address>(detour),
         &trampoline
     );
     if (!installed) {
-        logger().error("GOT hook FAILED [", name, "]: nmdk::hook::hookGOT returned false for symbol '", symbol,
+        logger().error("GOT hook FAILED [", name, "]: minsa::memory::hookGOT returned false for symbol '", symbol,
                        "' in ", signatures::MinecraftLibrary, " (symbol has no GOT entry in this library or the entry could not be patched)");
         sFailedHooks.push_back(std::string(name) + ": hookGOT returned false");
         return false;
@@ -867,19 +867,19 @@ bool installGotHook(const char* name, const char* symbol, Detour detour, Functio
 }
 
 bool installHooks() {
-    const auto moduleBase = nmdk::library::base(signatures::MinecraftLibrary);
+    const auto moduleBase = minsa::memory::moduleBase(signatures::MinecraftLibrary);
     if (!moduleBase) {
-        logger().error("Hooks NOT installed: ", signatures::MinecraftLibrary, " is not loaded (nmdk::library::base returned 0).");
+        logger().error("Hooks NOT installed: ", signatures::MinecraftLibrary, " is not loaded (minsa::memory::moduleBase returned 0).");
         return false;
     }
-    if (nmdk::architecture() != nmdk::Architecture::AArch64) {
+    if (minsa::architecture() != minsa::Architecture::AArch64) {
         logger().error("Hooks NOT installed: unsupported process architecture, Animated Mojang requires AArch64.");
         return false;
     }
 
     const auto resolved = signatures::resolveAll(signatures::MinecraftLibrary);
-    logger().info("Resolved ", resolved.matchedCount(), "/23 engine targets (11 via NMDK vtable resolver, 12 via signatures); installing NMDK hooks (",
-                  nmdk::version(), ")...");
+    logger().info("Resolved ", resolved.matchedCount(), "/23 engine targets (all via fixed Minsa signatures); installing Minsa hooks (Minsa ",
+                  minsa::version().toString(), ")...");
     sFailedHooks.clear();
 
     bool complete = true;
@@ -941,9 +941,9 @@ bool installHooks() {
     complete &= installGotHook("eglSwapBuffers", signatures::EglSwapBuffers.data(), &Hooked_eglSwapBuffers, sOriginalEglSwapBuffers);
 
     if (complete) {
-        logger().info("All NMDK hooks installed successfully.");
+        logger().info("All Minsa hooks installed successfully.");
     } else {
-        logger().warn(sFailedHooks.size(), " NMDK hook(s) failed; the mod runs with the hooks that were installed. Failed:");
+        logger().warn(sFailedHooks.size(), " Minsa hook(s) failed; the mod runs with the hooks that were installed. Failed:");
         for (const auto& failed : sFailedHooks) logger().warn("  - ", failed);
     }
     return true;
@@ -962,7 +962,7 @@ void start(Config const& config, std::filesystem::path const& modDirectory) {
 
     if (!sHooksInstalled) {
         if (!installHooks()) {
-            logger().error("Startup aborted: required NMDK signatures or hooks could not be installed.");
+            logger().error("Startup aborted: required Minsa signatures or hooks could not be installed.");
             return;
         }
         sHooksInstalled = true;
