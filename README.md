@@ -39,7 +39,7 @@ All 23 patterns were checked against the 1.26.70 `libminecraftpe.so` (static ana
 │   ├── runtime/         # Minimal Android/host logger
 │   └── scene/           # Cave camera, mesh, atlas and GLES renderer
 ├── include/             # Used header-only dependencies and GLES/EGL headers
-├── vendor/minsa/        # Minsa headers and arm64-v8a link-time libraries
+├── third_party/minsa/       # Minsa headers and arm64-v8a link-time libraries
 ├── resources/           # Cave data and title textures
 ├── config/              # Default mod configuration
 ├── tests/host/          # Host-side renderer and mesh tests

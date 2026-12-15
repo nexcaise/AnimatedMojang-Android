@@ -20,7 +20,7 @@ A missing signature means the function's current machine code does not match the
 
 ## 3. Build from source
 
-The Minsa arm64-v8a headers and link-time libraries (`libminsa.so`, `libfmod.so`) are vendored in `vendor/minsa/`.
+The Minsa arm64-v8a headers and link-time libraries (`libminsa.so`, `libfmod.so`) are vendored in `third_party/minsa/`.
 
 ```bash
 cmake -S . -B build -G Ninja \

@@ -65,7 +65,7 @@ jobs:
           "$READELF" -h build/libAnimatedMojang.so | grep -E "Class|Machine"
           "$READELF" -d build/libAnimatedMojang.so | grep -E "libminsa.so|RUNPATH|RPATH"
           "$NM" -D --defined-only build/libAnimatedMojang.so | grep -q ' PLGetModRegistration$'
-          test -s vendor/minsa/libs/arm64-v8a/libminsa.so  # link-time only; NOT packaged
+          test -s third_party/minsa/lib/libminsa.so  # link-time only; NOT packaged
       - name: Package LeviPack
         run: |
           chmod +x tools/make_levipack.sh
