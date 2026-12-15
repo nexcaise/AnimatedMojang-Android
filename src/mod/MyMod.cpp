@@ -2,6 +2,8 @@
 #include "client/Client.h"
 
 #include <dlfcn.h>
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <exception>
 #include <fstream>
@@ -115,6 +117,9 @@ void loadConfig(const std::filesystem::path& file, animated_mojang::Config& conf
             json.value("blockMenuInputDuringIntro", config.blockMenuInputDuringIntro);
         config.maxPresentationSeconds =
             json.value("maxPresentationSeconds", config.maxPresentationSeconds);
+        config.renderer = json.value("renderer", config.renderer);
+        std::transform(config.renderer.begin(), config.renderer.end(), config.renderer.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         if (json.contains("menuScreenNames")) {
             config.menuScreenNames = json.at("menuScreenNames").get<std::vector<std::string>>();
         }

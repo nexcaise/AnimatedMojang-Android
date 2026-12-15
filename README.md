@@ -88,6 +88,10 @@ The active configuration is `config/config.json`:
 | `blockMenuInputDuringIntro` | `true` | Prevent menu input during the intro |
 | `maxPresentationSeconds` | `15.0` | Maximum intro presentation duration |
 | `menuScreenNames` | Start-screen names | Additional menu route names |
+| `renderer` | `"vulkan"` | Cave renderer: `"vulkan"` (falls back to OpenGL ES automatically) or `"opengles"` (never try Vulkan) |
+
+### Renderer
+The cave is rendered with Vulkan 1.1 into an `AHardwareBuffer`, imported into the game's OpenGL ES context as an EGLImage and composited into the frame (the game owns the window surface, so Vulkan cannot present by itself). The title and the fade overlay stay OpenGL ES. If the device lacks Vulkan 1.1, `VK_ANDROID_external_memory_android_hardware_buffer`, `VK_EXT_queue_family_foreign` or the EGL/GL interop extensions, or if anything fails while rendering, the OpenGL ES cave pass is used instead. The log line `cave renderer = ...` says which one is active and why. Shaders live in `shaders/vulkan/`; run `tools/compile_vk_shaders.py` after editing them.
 
 ## Hook policy
 

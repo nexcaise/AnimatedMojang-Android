@@ -5,6 +5,7 @@
   "replayOnReturnToMenu": false,
   "blockMenuInputDuringIntro": true,
   "maxPresentationSeconds": 15,
+  "renderer": "vulkan",
   "menuScreenNames": [
     "start_screen",
     "/main-menu",

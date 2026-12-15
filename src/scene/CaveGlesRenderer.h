@@ -1,11 +1,13 @@
 #pragma once
 
 #include "scene/CaveMeshBuilder.h"
+#include "scene/CaveVulkan.h"
 #include "scene/ImageDecode.h"
 #include "scene/TitleAtlas.h"
 
 #include <GLES3/gl3.h>
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <glm/glm.hpp>
 
 #include <array>
@@ -13,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -20,6 +23,13 @@
 namespace animated_mojang::scene {
 
 // OpenGL ES 3.0 renderer for the cave background, the animated title and the UI fade-in.
+//
+// Cave backend: Vulkan first, OpenGL ES as the fallback.
+//   Minecraft presents through EGL, so the window cannot also be used by Vulkan. The cave is therefore
+//   rendered by Vulkan (CaveVulkan) into an AHardwareBuffer, imported here as an EGLImage and composited
+//   into the game's frame with one textured quad. If Vulkan (1.1 + AHardwareBuffer interop) is missing,
+//   fails to initialize, or fails while rendering, the cave is drawn by the OpenGL ES pass instead; the
+//   title, the fade overlay and all lifecycle handling are always OpenGL ES.
 //
 // Threading model
 //   * beginLoad / configure / requestTitleReplay / requestGlRelease / failed / ready: any thread
@@ -57,6 +67,9 @@ public:
     // ---- any thread -----------------------------------------------------------------------
     void beginLoad(std::filesystem::path const& modDirectory); // idempotent
     void configure(bool titleEnabled, bool keepTitleResident);
+    // false = never try Vulkan (config "renderer": "opengles"). Takes effect the next time GPU resources are built.
+    void setPreferVulkan(bool prefer) { mPreferVulkan.store(prefer); }
+    bool usingVulkan() const { return mUsingVulkan.load(); }
     void requestTitleReplay();
     void requestGlRelease() { mReleaseRequested.store(true); }
     // Render thread: frees GL objects if a release was requested from another thread (mod disable).
@@ -103,8 +116,16 @@ private:
     GLuint buildProgram(const char* vs, const char* fs, const char* defines, const char* name);
     void releaseGl(bool contextLost);
 
+    // --- Vulkan cave backend (render thread)
+    void initVulkan();
+    bool drawCaveVulkan(FrameParams const& p, glm::mat4 const& mvp, float lavaOffset);
+    bool bindVulkanTexture(std::string& error);
+    void releaseVulkan(bool contextLost);
+    void disableVulkan(char const* why);
+
     // --- drawing
     void drawCave(FrameParams const& p);
+    void drawCaveGl(FrameParams const& p, glm::mat4 const& mvp, float lavaOffset);
     void drawTitle(FrameParams const& p);
     void captureFade(float w, float h);
     void drawFullscreenFade(float alpha);
@@ -123,6 +144,8 @@ private:
     std::atomic<bool> mReplayRequested{false};
     std::atomic<bool> mTitleEnabled{true};
     std::atomic<bool> mKeepTitleResident{false};
+    std::atomic<bool> mPreferVulkan{true};
+    std::atomic<bool> mUsingVulkan{false};
     std::mutex mLoadMutex;
     std::future<LoadResult> mLoadFuture;
     std::filesystem::path mModDirectory;
@@ -145,6 +168,21 @@ private:
     GLint mLocRect = -1, mLocUv = -1, mLocAlpha = -1, mLocOpaque = -1;
     GLuint mFadeTex = 0;
     int mFadeW = 0, mFadeH = 0;
+
+    // Vulkan backend state
+    struct EglInterop {
+        PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC getNativeClientBuffer = nullptr;
+        PFNEGLCREATEIMAGEKHRPROC createImage = nullptr;
+        PFNEGLDESTROYIMAGEKHRPROC destroyImage = nullptr;
+        void (*imageTargetTexture2D)(GLenum target, void* image) = nullptr; // glEGLImageTargetTexture2DOES
+    };
+    std::unique_ptr<CaveVulkan> mVulkan;
+    EglInterop mEgl;
+    EGLDisplay mVkDisplay = EGL_NO_DISPLAY;
+    EGLImageKHR mVkImage = EGL_NO_IMAGE_KHR;
+    GLuint mVkTex = 0;
+    std::uint64_t mVkGeneration = 0;
+    bool mVulkanDisabled = false; // sticky for the process: a Vulkan failure is not retried every context rebuild
 
     // title streaming state
     std::vector<TitlePage> mPages;

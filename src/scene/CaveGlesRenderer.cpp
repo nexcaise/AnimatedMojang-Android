@@ -202,6 +202,14 @@ private:
     GLint mActive = 0, mTex = 0, mRowLength = 0, mSkipPixels = 0, mSkipRows = 0, mAlign = 4, mPbo = 0;
 };
 
+bool hasExtension(char const* list, char const* name) {
+    if (!list) return false;
+    const std::size_t n = std::strlen(name);
+    for (char const* p = list; (p = std::strstr(p, name)); p += n)
+        if ((p == list || p[-1] == ' ') && (p[n] == ' ' || p[n] == '\0')) return true;
+    return false;
+}
+
 constexpr int kTitleRowsPerBand = 256;      // 2 MB per frame while streaming (about 1.5 ms on mobile GPUs)
 constexpr int kMaxTitlePagesInFlight = 2;   // bounds decoded-but-not-uploaded RAM to ~32 MB
 
@@ -487,8 +495,141 @@ bool CaveGlesRenderer::initGl() {
         logger().error("CaveGlesRenderer: GL error 0x", std::hex, err, std::dec, " during initialization");
         ok = false;
     }
-    if (ok) logger().info("CaveGlesRenderer: GPU resources created in ", static_cast<int>(msSince(started)), " ms");
+    if (ok) {
+        logger().info("CaveGlesRenderer: GPU resources created in ", static_cast<int>(msSince(started)), " ms");
+        initVulkan(); // never fails initGl: without Vulkan the OpenGL ES cave pass is used
+    }
     return ok;
+}
+
+// ================================================================================================
+// Vulkan cave backend
+// ================================================================================================
+void CaveGlesRenderer::initVulkan() {
+    mUsingVulkan.store(false);
+    if (!mPreferVulkan.load()) {
+        logger().info("CaveGlesRenderer: cave renderer = OpenGL ES (config \"renderer\": \"opengles\").");
+        return;
+    }
+    if (mVulkanDisabled) {
+        logger().info("CaveGlesRenderer: cave renderer = OpenGL ES (Vulkan failed earlier in this session).");
+        return;
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    mVkDisplay = eglGetCurrentDisplay();
+    char const* eglExt = mVkDisplay != EGL_NO_DISPLAY ? eglQueryString(mVkDisplay, EGL_EXTENSIONS) : nullptr;
+    char const* glExt = reinterpret_cast<char const*>(glGetString(GL_EXTENSIONS));
+    char const* missing = nullptr;
+    if (!hasExtension(eglExt, "EGL_ANDROID_get_native_client_buffer")) missing = "EGL_ANDROID_get_native_client_buffer";
+    else if (!hasExtension(eglExt, "EGL_ANDROID_image_native_buffer")) missing = "EGL_ANDROID_image_native_buffer";
+    else if (!hasExtension(eglExt, "EGL_KHR_image_base")) missing = "EGL_KHR_image_base";
+    else if (!hasExtension(glExt, "GL_OES_EGL_image")) missing = "GL_OES_EGL_image";
+    if (missing) {
+        logger().info("CaveGlesRenderer: cave renderer = OpenGL ES (", missing, " is not supported, so Vulkan output cannot be shown).");
+        return;
+    }
+    mEgl.getNativeClientBuffer = reinterpret_cast<PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC>(eglGetProcAddress("eglGetNativeClientBufferANDROID"));
+    mEgl.createImage = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
+    mEgl.destroyImage = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
+    mEgl.imageTargetTexture2D = reinterpret_cast<decltype(mEgl.imageTargetTexture2D)>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    if (!mEgl.getNativeClientBuffer || !mEgl.createImage || !mEgl.destroyImage || !mEgl.imageTargetTexture2D) {
+        logger().info("CaveGlesRenderer: cave renderer = OpenGL ES (EGLImage entry points are missing).");
+        return;
+    }
+
+    auto vulkan = std::make_unique<CaveVulkan>();
+    std::string reason;
+    if (!vulkan->initialize(mMesh, mAtlasImage, reason)) {
+        logger().info("CaveGlesRenderer: cave renderer = OpenGL ES (Vulkan unavailable: ", reason, ").");
+        return;
+    }
+    mVulkan = std::move(vulkan);
+    mVkGeneration = 0;
+    mUsingVulkan.store(true);
+    logger().info("CaveGlesRenderer: cave renderer = Vulkan (", mVulkan->deviceName(), ") via AHardwareBuffer + EGLImage, ready in ",
+                  static_cast<int>(msSince(started)), " ms. OpenGL ES stays as the fallback.");
+}
+
+void CaveGlesRenderer::releaseVulkan(bool contextLost) {
+    if (mVkTex && !contextLost) glDeleteTextures(1, &mVkTex);
+    mVkTex = 0;
+    if (mVkImage != EGL_NO_IMAGE_KHR && mEgl.destroyImage && mVkDisplay != EGL_NO_DISPLAY) mEgl.destroyImage(mVkDisplay, mVkImage);
+    mVkImage = EGL_NO_IMAGE_KHR;
+    mVkGeneration = 0;
+    mVulkan.reset();
+    mUsingVulkan.store(false);
+}
+
+void CaveGlesRenderer::disableVulkan(char const* why) {
+    logger().error("CaveGlesRenderer: Vulkan cave pass failed (", why, "); falling back to OpenGL ES for the rest of this session.");
+    releaseVulkan(false);
+    mVulkanDisabled = true;
+}
+
+bool CaveGlesRenderer::bindVulkanTexture(std::string& error) {
+    const auto generation = mVulkan->targetGeneration();
+    glActiveTexture(GL_TEXTURE0);
+    if (mVkTex && generation == mVkGeneration) {
+        glBindTexture(GL_TEXTURE_2D, mVkTex);
+        return true;
+    }
+    // The shared buffer was (re)created: wrap the new AHardwareBuffer in an EGLImage and a texture.
+    if (mVkTex) glDeleteTextures(1, &mVkTex);
+    mVkTex = 0;
+    if (mVkImage != EGL_NO_IMAGE_KHR) mEgl.destroyImage(mVkDisplay, mVkImage);
+    mVkImage = EGL_NO_IMAGE_KHR;
+
+    AHardwareBuffer* buffer = mVulkan->sharedBuffer();
+    if (!buffer) { error = "no shared buffer"; return false; }
+    EGLClientBuffer client = mEgl.getNativeClientBuffer(buffer);
+    if (!client) { error = "eglGetNativeClientBufferANDROID returned null"; return false; }
+    const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    mVkImage = mEgl.createImage(mVkDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client, attrs);
+    if (mVkImage == EGL_NO_IMAGE_KHR) { error = "eglCreateImageKHR failed (0x" + std::to_string(eglGetError()) + ")"; return false; }
+
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {}
+    glGenTextures(1, &mVkTex);
+    glBindTexture(GL_TEXTURE_2D, mVkTex);
+    mEgl.imageTargetTexture2D(GL_TEXTURE_2D, mVkImage);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (const GLenum err = glGetError(); err != GL_NO_ERROR) {
+        error = "glEGLImageTargetTexture2DOES failed (GL error 0x" + std::to_string(err) + ")";
+        return false;
+    }
+    mVkGeneration = generation;
+    return true;
+}
+
+bool CaveGlesRenderer::drawCaveVulkan(FrameParams const& p, glm::mat4 const& mvp, float lavaOffset) {
+    std::string error;
+    if (!mVulkan->render(static_cast<int>(p.width), static_cast<int>(p.height), mvp, lavaOffset, error)) {
+        disableVulkan(error.c_str());
+        return false;
+    }
+    if (!bindVulkanTexture(error)) {
+        disableVulkan(error.c_str());
+        return false;
+    }
+    // Composite the premultiplied Vulkan image over the game's frame. The image is stored top row first,
+    // OpenGL's quad runs bottom to top, hence the flipped V range (1 -> 0).
+    glViewport(0, 0, static_cast<GLsizei>(p.width), static_cast<GLsizei>(p.height));
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(mQuadProg);
+    glUniform4f(mLocRect, -1.f, -1.f, 2.f, 2.f);
+    glUniform4f(mLocUv, 0.f, 1.f, 1.f, -1.f);
+    glUniform1f(mLocAlpha, 1.f);
+    glUniform1f(mLocOpaque, 0.f);
+    glBindVertexArray(mQuadVao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    return true;
 }
 
 void CaveGlesRenderer::releaseTitlePage(TitlePage& page, bool contextLost) {
@@ -501,6 +642,7 @@ void CaveGlesRenderer::releaseTitlePage(TitlePage& page, bool contextLost) {
 }
 
 void CaveGlesRenderer::releaseGl(bool contextLost) {
+    releaseVulkan(contextLost);
     if (!contextLost) {
         if (mCaveVao) glDeleteVertexArrays(1, &mCaveVao);
         if (mCaveVbo) glDeleteBuffers(1, &mCaveVbo);
@@ -644,7 +786,11 @@ void CaveGlesRenderer::drawCave(FrameParams const& p) {
     const glm::mat4 projection = glm::perspective(glm::radians(50.0f), p.width / p.height, 0.1f, 150.0f);
     const glm::mat4 mvp = projection * p.view;
     const float lava = lavaOffsetV(p.timeMs);
+    if (mVulkan && drawCaveVulkan(p, mvp, lava)) return;
+    drawCaveGl(p, mvp, lava);
+}
 
+void CaveGlesRenderer::drawCaveGl(FrameParams const& p, glm::mat4 const& mvp, float lava) {
     glViewport(0, 0, static_cast<GLsizei>(p.width), static_cast<GLsizei>(p.height));
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glEnable(GL_DEPTH_TEST);

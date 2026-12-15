@@ -48,6 +48,7 @@ target_compile_options(AnimatedMojang PRIVATE
     -Wall
     -Wextra
     -Wno-unused-parameter
+    -Wno-missing-field-initializers
 )
 
 target_link_options(AnimatedMojang PRIVATE

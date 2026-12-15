@@ -985,6 +985,7 @@ void start(Config const& config, std::filesystem::path const& modDirectory) {
         sMenuAlpha.store(0.f);
     }
     runtime.caveRenderer.configure(config.minecraftTitleAnimation, config.replayOnReturnToMenu);
+    runtime.caveRenderer.setPreferVulkan(config.preferVulkan());
     sInterceptTitleTexture.store(config.minecraftTitleAnimation);
 
     active.store(true);
