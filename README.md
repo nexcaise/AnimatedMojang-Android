@@ -27,6 +27,8 @@ The runtime does not compare a Minecraft version string or GNU Build ID, and it 
 
 The patterns wildcard every position-dependent instruction (`bl`/`b`/`cbz`/`tbz`, `adrp` and the `add`/`ldr` that use its page offset), so they survive a relink of the same game version. To verify them against a game binary (or to see what breaks after an update), run `python3 tools/check_signatures.py path/to/libminecraftpe.so`; it reports each signature as found, missing or ambiguous.
 
+The Play button handler has a second, independent pattern (`PlayButtonFallback`) that ignores the function prologue and is tried only when the primary one does not resolve; the startup log then shows `(signature (fallback))` for that hook.
+
 All 23 patterns were checked against the 1.26.70 `libminecraftpe.so` (static analysis only, not an on-device run): each one matches exactly once and at the intended function entry. 22 of them were derived from, and cross-checked against, the 1.26.66 build as well. Compatibility remains **signature-dependent, not version-guaranteed**. When Mojang changes a function, replace that function's pattern in `src/client/Signatures.h`; no per-version RVA table or edit in `Client.cpp` is needed.
 
 ## Project layout

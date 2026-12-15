@@ -53,6 +53,15 @@ inline constexpr std::string_view GetTechStack =
 inline constexpr std::string_view PlayButton =
     R"sig(FF C3 02 D1 FD 7B 07 A9 F7 43 00 F9 F6 57 09 A9 F4 4F 0A A9 FD C3 01 91 56 D0 3B D5 ?? ?? ?? ?? ?? ?? ?? ?? C8 16 40 F9 02 04 80 52 A8 83 1F F8 13 04 40 F9 E0 23 00 91 74 6E 44 F9 ?? ?? ?? ?? 00 E4 00 6F)sig";
 
+// Fallback for PlayButton, tried only when the pattern above does not resolve. The prologue (frame size,
+// saved registers, adrp/add of the button-name string) is wildcarded entirely, so it still matches when the
+// build allocates the frame differently or the first instructions of the function were already patched by
+// another hook. It is anchored on the body instead: the "mov w2, #0x20" (length of the 32-character
+// button name "MainMenuScreen_PlayButton_JSONUI") and the telemetry call set-up that follow. It matches
+// the Play handler at exactly one address in 1.26.70 and also in 1.26.66.
+inline constexpr std::string_view PlayButtonFallback =
+    R"sig(?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? C8 16 40 F9 02 04 80 52 A8 83 1F F8 13 04 40 F9 E0 23 00 91 74 6E 44 F9 ?? ?? ?? ?? 00 E4 00 6F 08 F0 A7 52 E8 43 00 B9 E0 03 01 AD E1 23 00 91 E2 83 00 91)sig";
+
 inline constexpr std::string_view SettingsButton =
     R"sig(FF 43 02 D1 FD 7B 06 A9 F6 57 07 A9 F4 4F 08 A9 FD 83 01 91 56 D0 3B D5 ?? ?? ?? ?? ?? ?? ?? ?? C8 16 40 F9 82 04 80 52 A8 83 1F F8 13 04 40 F9 E0 23 00 91 74 6E 44 F9 ?? ?? ?? ?? 00 E4 00 6F 08 F0 A7 52)sig";
 
@@ -219,11 +228,27 @@ inline Resolution resolveOne(std::string_view library, std::string_view pattern)
     return r;
 }
 
+// Same as resolveOne(), but tries `fallback` when `primary` does not resolve.
+inline Resolution resolveOneWithFallback(std::string_view library, std::string_view primary, std::string_view fallback) {
+    Resolution r = resolveOne(library, primary);
+    if (r) return r;
+    const minsa::memory::Address address =
+        minsa::memory::resolveSignature(library, fallback, minsa::memory::Scan::Executable);
+    if (address != 0) {
+        r.address = address;
+        r.source = "signature (fallback)";
+        r.failure.clear();
+        return r;
+    }
+    r.failure += " | fallback pattern also not found: " + std::string(fallback);
+    return r;
+}
+
 inline Resolved resolveAll(std::string_view library) {
     Resolved result;
 
     result.getTechStack = resolveOne(library, GetTechStack);
-    result.playButton = resolveOne(library, PlayButton);
+    result.playButton = resolveOneWithFallback(library, PlayButton, PlayButtonFallback);
     result.settingsButton = resolveOne(library, SettingsButton);
     result.realmsButton = resolveOne(library, RealmsButton);
     result.dressingRoomButton = resolveOne(library, DressingRoomButton);
