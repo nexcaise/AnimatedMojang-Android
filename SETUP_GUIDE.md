@@ -46,7 +46,7 @@ These tests exercise CPU-side mesh/atlas handling and renderer robustness. They 
 ## 5. Hook integration notes
 
 - `minsa::memory::moduleBase("libminecraftpe.so")` resolves the loaded game module.
-- `minsa::memory::resolveSignatures()` resolves all patterns declared in the single header `src/client/Signatures.h` in one API call; each function has exactly one pattern.
+- `minsa::memory::resolveSignature()` resolves each pattern declared in the single header `src/client/Signatures.h` (one call per function); each function has exactly one pattern.
 - All inline hook patterns and graphics GOT symbol names are centralized in that header.
 - `minsa::memory::hook()` installs inline hooks; `minsa::memory::hookGOT()` installs graphics symbol hooks.
 - The AArch64 architecture and loaded-module checks are retained. There is no version string, GNU Build ID allowlist, or hardcoded game RVA check.

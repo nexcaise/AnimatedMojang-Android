@@ -203,12 +203,14 @@ struct Resolved {
     }
 };
 
-template <typename AddressMap>
-inline Resolution resolveSignature(AddressMap const& addresses, std::string_view pattern) {
+// Resolves ONE pattern with minsa::memory::resolveSignature() (first match in the executable
+// segments of `library`; 0 when nothing matches).
+inline Resolution resolveOne(std::string_view library, std::string_view pattern) {
     Resolution r;
-    const auto it = addresses.find(std::string(pattern));
-    if (it != addresses.end() && it->second) {
-        r.address = it->second;
+    const minsa::memory::Address address =
+        minsa::memory::resolveSignature(library, pattern, minsa::memory::Scan::Executable);
+    if (address != 0) {
+        r.address = address;
         r.source = "signature";
         return r;
     }
@@ -218,63 +220,31 @@ inline Resolution resolveSignature(AddressMap const& addresses, std::string_view
 }
 
 inline Resolved resolveAll(std::string_view library) {
-    const std::vector<std::string_view> patterns{
-
-        GetTechStack,
-        PlayButton,
-        SettingsButton,
-        RealmsButton,
-        DressingRoomButton,
-        SkinsMenuButton,
-        MarketplaceButton,
-        AchievementsButton,
-        FeedbackButton,
-        SignInButton,
-        MenuExit,
-        RouteNavigate,
-        StartMenuOnOpen,
-        StartMenuTick,
-        ProgressBar,
-        InGameHud,
-        LeaveGame,
-        ClientUpdate,
-        ClientGetScreenName,
-        Panorama,
-        Cubemap,
-        DirectoryPack,
-        ZipPack
-
-    };
-    const auto addresses = minsa::memory::resolveSignatures(
-        library,
-        std::span<const std::string_view>{patterns.data(), patterns.size()},
-        minsa::memory::Scan::Executable);
-
     Resolved result;
 
-    result.getTechStack = resolveSignature(addresses, GetTechStack);
-    result.playButton = resolveSignature(addresses, PlayButton);
-    result.settingsButton = resolveSignature(addresses, SettingsButton);
-    result.realmsButton = resolveSignature(addresses, RealmsButton);
-    result.dressingRoomButton = resolveSignature(addresses, DressingRoomButton);
-    result.skinsMenuButton = resolveSignature(addresses, SkinsMenuButton);
-    result.marketplaceButton = resolveSignature(addresses, MarketplaceButton);
-    result.achievementsButton = resolveSignature(addresses, AchievementsButton);
-    result.feedbackButton = resolveSignature(addresses, FeedbackButton);
-    result.signInButton = resolveSignature(addresses, SignInButton);
-    result.menuExit = resolveSignature(addresses, MenuExit);
-    result.routeNavigate = resolveSignature(addresses, RouteNavigate);
-    result.startMenuOnOpen = resolveSignature(addresses, StartMenuOnOpen);
-    result.startMenuTick = resolveSignature(addresses, StartMenuTick);
-    result.progressBar = resolveSignature(addresses, ProgressBar);
-    result.inGameHud = resolveSignature(addresses, InGameHud);
-    result.leaveGame = resolveSignature(addresses, LeaveGame);
-    result.clientUpdate = resolveSignature(addresses, ClientUpdate);
-    result.clientGetScreenName = resolveSignature(addresses, ClientGetScreenName);
-    result.panorama = resolveSignature(addresses, Panorama);
-    result.cubemap = resolveSignature(addresses, Cubemap);
-    result.directoryPack = resolveSignature(addresses, DirectoryPack);
-    result.zipPack = resolveSignature(addresses, ZipPack);
+    result.getTechStack = resolveOne(library, GetTechStack);
+    result.playButton = resolveOne(library, PlayButton);
+    result.settingsButton = resolveOne(library, SettingsButton);
+    result.realmsButton = resolveOne(library, RealmsButton);
+    result.dressingRoomButton = resolveOne(library, DressingRoomButton);
+    result.skinsMenuButton = resolveOne(library, SkinsMenuButton);
+    result.marketplaceButton = resolveOne(library, MarketplaceButton);
+    result.achievementsButton = resolveOne(library, AchievementsButton);
+    result.feedbackButton = resolveOne(library, FeedbackButton);
+    result.signInButton = resolveOne(library, SignInButton);
+    result.menuExit = resolveOne(library, MenuExit);
+    result.routeNavigate = resolveOne(library, RouteNavigate);
+    result.startMenuOnOpen = resolveOne(library, StartMenuOnOpen);
+    result.startMenuTick = resolveOne(library, StartMenuTick);
+    result.progressBar = resolveOne(library, ProgressBar);
+    result.inGameHud = resolveOne(library, InGameHud);
+    result.leaveGame = resolveOne(library, LeaveGame);
+    result.clientUpdate = resolveOne(library, ClientUpdate);
+    result.clientGetScreenName = resolveOne(library, ClientGetScreenName);
+    result.panorama = resolveOne(library, Panorama);
+    result.cubemap = resolveOne(library, Cubemap);
+    result.directoryPack = resolveOne(library, DirectoryPack);
+    result.zipPack = resolveOne(library, ZipPack);
     return result;
 }
 

@@ -23,7 +23,7 @@ Native Android ARM64 port of Animated Mojang, using **Minsa** for inline and GOT
 | Hook framework | Minsa (headers and link-time stub bundled; the runtime is provided by the launcher/loader) |
 | Package | LeviPack |
 
-The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. All 23 engine targets use one fixed byte signature each; there are no fallback candidates and no vtable (symbol + slot index) targets. The RTTI names of the hooked classes are stripped from `libminecraftpe.so` 1.26.70, so Minsa's RTTI-based vtable lookup cannot find them; the eleven virtual functions are matched by the prologue of their own implementation instead. Minsa's `resolveSignatures()` resolves all declared patterns against the executable region of `libminecraftpe.so` in one API call. If a pattern does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects another build, but the fixed values target 1.26.70 only.
+The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. All 23 engine targets use one fixed byte signature each; there are no fallback candidates and no vtable (symbol + slot index) targets. The RTTI names of the hooked classes are stripped from `libminecraftpe.so` 1.26.70, so Minsa's RTTI-based vtable lookup cannot find them; the eleven virtual functions are matched by the prologue of their own implementation instead. Minsa's `resolveSignature()` is called once per declared pattern and searches the executable region of `libminecraftpe.so`. If a pattern does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects another build, but the fixed values target 1.26.70 only.
 
 The patterns wildcard every position-dependent instruction (`bl`/`b`/`cbz`/`tbz`, `adrp` and the `add`/`ldr` that use its page offset), so they survive a relink of the same game version. To verify them against a game binary (or to see what breaks after an update), run `python3 tools/check_signatures.py path/to/libminecraftpe.so`; it reports each signature as found, missing or ambiguous.
 
@@ -90,7 +90,7 @@ The active configuration is `config/config.json`:
 ## Hook policy
 
 - `minsa::memory::moduleBase()` obtains the loaded `libminecraftpe.so` base address.
-- `minsa::memory::resolveSignatures()` resolves all patterns declared in `src/client/Signatures.h` in one API call.
+- `minsa::memory::resolveSignature()` resolves each pattern declared in `src/client/Signatures.h` (one call per function).
 - `minsa::memory::hook()` installs resolved inline hooks.
 - `minsa::memory::hookGOT()` installs the `glClear`, `glColorMask`, and `eglSwapBuffers` relocation hooks.
 - AArch64 and module-loaded checks remain mandatory. There is no exact Minecraft version or Build ID gate.
