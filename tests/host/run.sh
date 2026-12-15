@@ -32,7 +32,7 @@ if [ -n "$(ldconfig -p 2>/dev/null | grep 'libvulkan.so.1')" ]; then
         "$AM_ROOT/src/scene/CaveGlesRenderer.cpp" "$AM_ROOT/src/scene/ImageDecode.cpp" $GL -ldl -o "$OUT/vulkan"
     mkdir -p /tmp/vk_out
     echo "== Vulkan renderer vs OpenGL ES"
-    "$OUT/vulkan" | grep -E "PASS|FAIL|ALL|SOME|Vulkan device|coverage"
+    "$OUT/vulkan" | grep -E "PASS|FAIL|ALL|SOME|SKIP|Vulkan device|coverage"
 else
     echo "== Vulkan renderer: skipped (no libvulkan.so.1 / Vulkan driver on this host)"
 fi

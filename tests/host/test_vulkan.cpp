@@ -70,6 +70,13 @@ int main() {
     std::string reason;
     const bool vkOk = vk.initialize(mesh, atlas, reason);
     if (!vkOk) std::printf("Vulkan init failed: %s\n", reason.c_str());
+    // A host with the Vulkan loader but no driver (typical CI runner) cannot run this test: skip, do not fail.
+    // Any other init failure on a host that does have a device is a real bug and still fails.
+    if (!vkOk && (reason.find("libvulkan") != std::string::npos || reason.find("no Vulkan physical device") != std::string::npos
+                  || reason.find("vkCreateInstance failed") != std::string::npos)) {
+        std::printf("SKIPPED: no usable Vulkan driver on this host (%s)\n", reason.c_str());
+        return 0;
+    }
     CHECK(vkOk, "Vulkan initializes (instance, device, pipelines, mesh+atlas upload)");
     if (!vkOk) return 1;
     std::printf("Vulkan device: %s\n", vk.deviceName().c_str());

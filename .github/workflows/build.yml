@@ -27,7 +27,7 @@ jobs:
       - name: Install Mesa test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++ libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends g++ libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
       - name: Validate baked title atlas
         run: |
           python3 - <<'PY'
@@ -40,6 +40,9 @@ jobs:
           print("Title atlas OK:", len(data["frames"]), "frames")
           PY
       - name: Run renderer tests
+        env:
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
         run: chmod +x tests/host/run.sh && tests/host/run.sh
 
   android:
