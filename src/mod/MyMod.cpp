@@ -1,3 +1,48 @@
+#include <cstddef>
+#include <cstdint>
+
+#if defined(__ANDROID__) || defined(__linux__)
+
+// 'm' = unsigned long (64-bit), 'j' = unsigned int (32-bit)
+#if defined(__SIZEOF_SIZE_T__) && __SIZEOF_SIZE_T__ == 8
+#define NMDK_HASH_MEMORY_SYMBOL "_ZNSt6__ndk113__hash_memoryEPKvm"
+#define NMDK_NEXT_PRIME_SYMBOL  "_ZNSt6__ndk112__next_primeEm"
+#else
+#define NMDK_HASH_MEMORY_SYMBOL "_ZNSt6__ndk113__hash_memoryEPKvj"
+#define NMDK_NEXT_PRIME_SYMBOL  "_ZNSt6__ndk112__next_primeEj"
+#endif
+
+extern "C" __attribute__((visibility("default"), used)) std::size_t
+nmdkHashMemory(const void* ptr, std::size_t size) noexcept __asm__(NMDK_HASH_MEMORY_SYMBOL);
+
+extern "C" __attribute__((visibility("default"), used)) std::size_t
+nmdkNextPrime(std::size_t n) noexcept __asm__(NMDK_NEXT_PRIME_SYMBOL);
+
+extern "C" std::size_t nmdkHashMemory(const void* ptr, std::size_t size) noexcept {
+    const auto* bytes = static_cast<const unsigned char*>(ptr);
+    std::uint64_t hash = 14695981039346656037ULL; // FNV offset basis
+    for (std::size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return static_cast<std::size_t>(hash);
+}
+
+// Smallest prime >= n (same contract as libc++'s __next_prime).
+extern "C" std::size_t nmdkNextPrime(std::size_t n) noexcept {
+    if (n <= 2) return 2;
+    n |= 1; // make it odd
+    for (;; n += 2) {
+        bool prime = true;
+        for (std::size_t d = 3; d <= n / d; d += 2) {
+            if (n % d == 0) { prime = false; break; }
+        }
+        if (prime) return n;
+    }
+}
+
+#endif
+
 #include "mod/MyMod.h"
 #include "client/Client.h"
 
