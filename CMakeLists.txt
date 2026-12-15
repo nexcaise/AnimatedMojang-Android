@@ -12,13 +12,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(MINSA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/vendor/minsa" CACHE PATH "Minsa distribution root")
-set(MINSA_INCLUDE_DIR "${MINSA_ROOT}/include")
-set(MINSA_LIBRARY_DIR "${MINSA_ROOT}/libs/${ANDROID_ABI}")
-set(MINSA_LIBRARY "${MINSA_LIBRARY_DIR}/libminsa.so")
-if(NOT EXISTS "${MINSA_INCLUDE_DIR}/minsa/api/Minsa.h" OR NOT EXISTS "${MINSA_LIBRARY}")
-    message(FATAL_ERROR "Minsa headers or ${MINSA_LIBRARY} are missing.")
-endif()
+set(MINSA_SDK_DIR "${CMAKE_SOURCE_DIR}/third_party/minsa" CACHE PATH "Minsa SDK install prefix")
+find_package(Minsa CONFIG REQUIRED PATHS "${MINSA_SDK_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
 find_library(ANDROID_LOG_LIBRARY log REQUIRED)
 find_library(ANDROID_DL_LIBRARY dl REQUIRED)
@@ -41,7 +36,6 @@ endif()
 target_include_directories(AnimatedMojang PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${MINSA_INCLUDE_DIR}"
 )
 
 target_compile_options(AnimatedMojang PRIVATE
@@ -63,12 +57,10 @@ target_link_options(AnimatedMojang PRIVATE
     -Wl,-z,relro
     -Wl,-z,now
     "-Wl,-rpath,\$ORIGIN"
-    # libminsa.so depends on libfmod.so; it is only needed to resolve the link, not packaged.
-    "-Wl,-rpath-link,${MINSA_LIBRARY_DIR}"
 )
 
 target_link_libraries(AnimatedMojang PRIVATE
-    "${MINSA_LIBRARY}"
+    minsa::minsa
     "${ANDROID_LOG_LIBRARY}"
     "${ANDROID_DL_LIBRARY}"
     "${ANDROID_GLES_LIBRARY}"

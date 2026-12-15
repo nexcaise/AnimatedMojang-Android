@@ -1,0 +1,61 @@
+{
+  "settings": {
+    "serversPage": true,
+    "sectionTitle": "Partners"
+  },
+  "servers": [
+    {
+      "name": "7TOGKSMP | REWIND",
+      "address": "play.7togkmc.my.id",
+      "port": 19132,
+      "creator": "7TogkID",
+      "description": "The rewind begins! Your old home returns with improved performance, better stability, and a fresh new experience.",
+      "icon": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/icon_240x240.png",
+      "banner": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/banner_1920x576.png",
+      "activities": [
+        {
+          "title": "Survival Economy & Bank",
+          "subtitle": "",
+          "description": "Build your wealth, manage your bank savings, and compete on the server leaderboard.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/01_Economy_Bank.png"
+        },
+        {
+          "title": "Land Claim Protection",
+          "subtitle": "",
+          "description": "Protect your builds and assets from griefers with our land claiming system.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/02_Land_Claim.png"
+        },
+        {
+          "title": "Player ChestShop & GUI Shop",
+          "subtitle": "",
+          "description": "Buy and sell items with other players or through our fully featured server shop.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/03_Player_ChestShop_GUI_Shop.png"
+        },
+        {
+          "title": "Clans & Quests",
+          "subtitle": "",
+          "description": "Create clans with friends, complete missions, and conquer territories.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/04_Clans_Quests.png"
+        },
+        {
+          "title": "PlayerVault, Anvil & EnderChest",
+          "subtitle": "",
+          "description": "Secure personal storage and fully functional temporary item storage.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/05_PlayerVault_Anvil_EnderChest.png"
+        },
+        {
+          "title": "Custom Wings, Ranks & Rank Perks",
+          "subtitle": "",
+          "description": "Collect hundreds of exclusive custom wings and unlock special rank commands.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/06_Custom_Wings_Ranks.png"
+        },
+        {
+          "title": "Daily Login & Vote Rewards",
+          "subtitle": "",
+          "description": "Claim daily rewards and exchange vote points for exciting prizes.",
+          "image": "https://raw.githubusercontent.com/nexcaise/7togksmp/refs/heads/main/07_Daily_Login_Vote_Rewards.png"
+        }
+      ]
+    }
+  ]
+}
