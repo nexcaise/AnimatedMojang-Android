@@ -153,3 +153,16 @@ Do not add guessed patterns or reuse stale RVAs. The resolver returning an addre
 - Original Windows x64 Animated Mojang project: MRUIAW.
 - Original Java Edition concept/assets: chara2015.
 - See `LICENSE`, `COPYING.txt`, `COPYING.LESSER`, and `NOTICE.md` for licence and attribution details.
+
+## Loading detection, Play camera and Social drawer
+
+- **No guessed start.** The opening now starts from `ClientInstance::update(bool isInitFinished, bool allowGameUpdate)`:
+  the first call with `isInitFinished == true` means the game finished loading, and only then are the Mojang intro,
+  opening flight and title started. The old heuristics (first menu tick, `onOpen`, "no loading bar") are used only when
+  that hook cannot be installed (the log then says `falling back to the old loading heuristics`).
+- **Play / any screen moves the camera.** Besides the button and OreUI route hooks, every change of the top screen
+  reported by `ClientInstance::getScreenName()` moves the camera to that screen's vista (and back to Main when
+  `start_screen` returns), so a button whose hook does not fire still behaves like the others.
+- **Social drawer keeps the title.** The friends / social drawer is recognised by its screen name (including OreUI
+  `<shell> - <route>` names) and by its route; it neither moves the camera nor hides the Minecraft title. Set
+  `"debugScreens": true` to log every top-screen name if a new drawer name needs to be added.

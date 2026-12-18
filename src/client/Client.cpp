@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -87,6 +88,13 @@ std::atomic_bool sIsInWorld = false;
 std::atomic_bool sIsLoading = true;
 std::atomic_bool sInsideCaveRender = false;
 std::atomic_bool sNormalLoadingComplete = false;
+// Exact "the game finished loading" signal: ClientInstance::update(isInitFinished, ...) was called with true.
+std::atomic_bool sInitFinished = false;
+// True when the ClientInstance::update hook is installed. Only without it (hook target not resolved) the older
+// heuristics may still declare loading finished; with it nothing is guessed any more.
+std::atomic_bool sUpdateHookInstalled = false;
+// The Social drawer (friends list ...) is open on top of the Start Menu: the replacement title must stay visible.
+std::atomic_bool sSocialDrawerOpen = false;
 std::atomic_bool sIsStartScreen = true;
 std::atomic_bool sModalDialogueActive = false;
 std::atomic<double> sModalSinceMs = 0.0;      // when the modal flag was raised (render-thread expiry)
@@ -115,6 +123,12 @@ std::atomic<float> sMenuAlpha{0.f};
 bool isMainMenuActive() {
     return active.load() && sNormalLoadingComplete.load() && sIsMainMenu.load() && !sIsInWorld.load()
         && !sIsLoading.load() && !runtime.caveRenderer.failed();
+}
+
+// Hooks that merely observe the menu must not end the loading state by themselves: only the isInitFinished signal does.
+void clearLoadingFlag() {
+    if (sNormalLoadingComplete.load(std::memory_order_relaxed) || !sUpdateHookInstalled.load(std::memory_order_relaxed))
+        sIsLoading.store(false);
 }
 
 double nowMs() {
@@ -269,6 +283,7 @@ static int Hooked_ScreenTechStackSelector_getTechStackForScreen(void* self, std:
 
         // Social drawer: an overlay on the Start Menu. The replacement title must stay, so no state changes.
         if (scene::isSocialDrawerScreen(name) || scene::isSocialDrawerRoute(name)) {
+            sSocialDrawerOpen.store(true);
             return sOriginalGetTechStack ? sOriginalGetTechStack(self, name) : 0;
         }
 
@@ -303,9 +318,10 @@ static int Hooked_ScreenTechStackSelector_getTechStackForScreen(void* self, std:
         if (page.has_value() && sCurrentPage.load() != *page) {
             logger().info("[AnimatedMojang] Screen change detected: ", name, " -> Page ", static_cast<int>(*page));
             sCurrentPage.store(*page);
+            sSocialDrawerOpen.store(false);
             sIsMainMenu.store(true);
             sIsInWorld.store(false);
-            sIsLoading.store(false);
+            clearLoadingFlag();
             if (*page == scene::CavePage::Main) {
                 sIsStartScreen.store(true);
                 sModalDialogueActive.store(false);
@@ -360,10 +376,11 @@ static void Hooked_StartMenuScreenController_onOpen(void* self) {
     if (active.load()) {
         sIsMainMenu.store(true);
         sIsInWorld.store(false);
-        sIsLoading.store(false);
+        clearLoadingFlag();
         sIsStartScreen.store(true);
         sModalDialogueActive.store(false); // a re-opened start menu never sits under a stale modal flag
-        onNormalLoadingComplete();
+        sSocialDrawerOpen.store(false);
+        if (!sUpdateHookInstalled.load()) onNormalLoadingComplete(); // legacy guess, only without the update hook
 
         std::lock_guard guard(runtime.mutex);
         if (runtime.enteredMenu && runtime.config.replayOnReturnToMenu) {
@@ -411,8 +428,8 @@ static void Hooked_StartMenuScreenController_tick(void* self) {
         if (!sFirstMenuTick.exchange(true) || sIsLoading.load()) {
             sIsMainMenu.store(true);
             sIsInWorld.store(false);
-            sIsLoading.store(false);
-            onNormalLoadingComplete();
+            clearLoadingFlag();
+            if (!sUpdateHookInstalled.load()) onNormalLoadingComplete(); // legacy guess, only without the update hook
         }
 
         if (sPendingMenuOpenSelf != nullptr) {
@@ -448,11 +465,12 @@ static constexpr ButtonSpec kButtons[] = {
 static void enterSubPage(scene::CavePage page) {
     std::lock_guard guard(runtime.mutex);
     sCurrentPage.store(page);
+    sSocialDrawerOpen.store(false);
     sIsStartScreen.store(false);
     sModalDialogueActive.store(false);
     sIsMainMenu.store(true);
     sIsInWorld.store(false);
-    sIsLoading.store(false);
+    clearLoadingFlag();
     if (runtime.enteredMenu) runtime.timeline.skip();
 }
 
@@ -460,6 +478,7 @@ static void enterSubPage(scene::CavePage page) {
 static void returnToMainPage() {
     std::lock_guard guard(runtime.mutex);
     sCurrentPage.store(scene::CavePage::Main);
+    sSocialDrawerOpen.store(false);
     sIsStartScreen.store(true);
     sModalDialogueActive.store(false);
     sIsMainMenu.store(true);
@@ -472,6 +491,7 @@ static bool onStartMenuButton(ButtonSpec const& spec) {
         return false;
     }
     logger().info("[AnimatedMojang] Button clicked: ", spec.label);
+    sSocialDrawerOpen.store(false); // a Start Menu button replaces whatever overlay was open
     if (spec.navigates) {
         enterSubPage(spec.page);
     } else {
@@ -547,10 +567,14 @@ static void onRouteNavigate(std::string const& route) {
     if (lower.find("pre-start") != std::string::npos) return;
 
     // Social drawer: overlay on the Start Menu -> camera, page and replacement title stay untouched.
-    if (scene::isSocialDrawerRoute(route)) return;
+    if (scene::isSocialDrawerRoute(route)) {
+        sSocialDrawerOpen.store(true);
+        return;
+    }
 
     const auto page = scene::cavePageForRoute(route);
     if (page.has_value()) {
+        sSocialDrawerOpen.store(false);
         if (*page == scene::CavePage::Main) {
             if (sCurrentPage.load() != scene::CavePage::Main || sModalDialogueActive.load()) {
                 logger().info("[AnimatedMojang] Route ", route, " -> Main vista");
@@ -597,30 +621,93 @@ static ClientUpdateFn sOriginalClientUpdate = nullptr;
 using GetScreenNameFn = std::string (*)(void*);
 static GetScreenNameFn sGetScreenName = nullptr;
 
+// Camera page a screen name stands for. The name may be a plain screen ("play_screen") or an OreUI shell with its route
+// as annotation / fragment ("<shell> - /play", "...#/play").
+static std::optional<scene::CavePage> pageForScreenName(std::string_view name) {
+    const auto sep = name.find(" - ");
+    const std::string_view base = name.substr(0, sep);
+    const std::string_view annotation = sep == std::string_view::npos ? std::string_view{} : name.substr(sep + 3);
+    return scene::cavePageForIdentity({name, base, annotation, annotation});
+}
+
 static ScreenKind classifyScreen(std::string_view name, ScreenKind previous) {
     const std::string_view base = name.substr(0, name.find(" - "));
-    if (base == "start_screen") return ScreenKind::Start;
-    // The Social drawer sits on top of the Start Menu: it keeps the replacement title.
-    if (previous == ScreenKind::Start && scene::isSocialDrawerScreen(name)) return ScreenKind::Start;
+    if (base == "start_screen") {
+        sSocialDrawerOpen.store(false); // the drawer is gone once the start screen is on top again
+        return ScreenKind::Start;
+    }
+    // A screen with a vista of its own is never the drawer: the title leaves with the camera.
+    if (const auto page = pageForScreenName(name)) {
+        sSocialDrawerOpen.store(false);
+        return *page == scene::CavePage::Main ? ScreenKind::Start : ScreenKind::Other;
+    }
+    // The Social drawer sits on top of the Start Menu: it keeps the replacement title (and does not move the camera).
+    if (scene::isSocialDrawerScreen(name)) {
+        sSocialDrawerOpen.store(true);
+        return previous == ScreenKind::Other ? ScreenKind::Other : ScreenKind::Start;
+    }
+    // A drawer route was pushed but its screen name is not recognisable: stay on Start until something else replaces it.
+    if (sSocialDrawerOpen.load(std::memory_order_relaxed) && previous == ScreenKind::Start) return ScreenKind::Start;
     return ScreenKind::Other;
 }
 
+// The game finished loading: ClientInstance::update was called with isInitFinished == true. This is the one exact
+// signal; the opening (Mojang intro, flight, title) starts from here and nothing is timed or guessed before it.
+static void onGameInitFinished() {
+    if (sNormalLoadingComplete.load(std::memory_order_relaxed)) return;
+    sInitFinished.store(true);
+    sIsLoading.store(false);
+    if (!sIsInWorld.load()) {
+        sIsMainMenu.store(true);
+        sIsStartScreen.store(sCurrentPage.load() == scene::CavePage::Main && !sModalDialogueActive.load());
+    }
+    logger().info("[AnimatedMojang] ClientInstance::update reported isInitFinished=true -> the game finished loading.");
+    onNormalLoadingComplete(); // last: the render thread reads the flags above once this one is set
+}
+
+// Called when the name returned by getScreenName changes. Moves the camera to the page of the new top screen even when
+// the button/route hooks did not fire (for example the Play screen), and brings it back when the start screen returns.
+static void onScreenNameChanged(std::string_view name) {
+    if (!sNormalLoadingComplete.load() || sIsInWorld.load() || sIsLoading.load()) return;
+    if (name.find("pre-start") != std::string_view::npos) return;
+    if (scene::isSocialDrawerScreen(name) && !pageForScreenName(name)) return; // overlay: camera and title stay
+    const auto page = pageForScreenName(name);
+    if (!page) return; // loading, HUD and unknown dialogue screens keep the current vista
+    if (sCurrentPage.load() == *page) return;
+    if (*page == scene::CavePage::Main) {
+        logger().info("[AnimatedMojang] Screen '", name, "' -> camera returns to the Main vista");
+        returnToMainPage();
+    } else {
+        logger().info("[AnimatedMojang] Screen '", name, "' -> camera moves to page ", static_cast<int>(*page));
+        enterSubPage(*page);
+    }
+}
+
 static bool Hooked_ClientInstance_update(void* self, bool isInitFinished, bool allowGameUpdate) {
-    if (active.load() && isInitFinished && self && sClientInstance.load(std::memory_order_relaxed) != self) {
-        sClientInstance.store(self);
-        logger().info("[AnimatedMojang] ClientInstance saved: ", self);
+    if (active.load(std::memory_order_relaxed) && isInitFinished) {
+        if (self && sClientInstance.load(std::memory_order_relaxed) != self) {
+            sClientInstance.store(self);
+            logger().info("[AnimatedMojang] ClientInstance saved: ", self);
+        }
+        onGameInitFinished();
     }
     const bool result = sOriginalClientUpdate ? sOriginalClientUpdate(self, isInitFinished, allowGameUpdate) : false;
 
     if (active.load(std::memory_order_relaxed) && sGetScreenName) {
         void* instance = sClientInstance.load(std::memory_order_relaxed);
         if (instance) {
+            static std::string sLastScreenName;
             const std::string name = sGetScreenName(instance);
             const auto previous = static_cast<ScreenKind>(sScreenKind.load(std::memory_order_relaxed));
             const ScreenKind kind = classifyScreen(name, previous);
             if (kind != previous) {
                 sScreenKind.store(static_cast<int>(kind));
                 logger().info("[AnimatedMojang] Screen '", name, "' -> kind ", static_cast<int>(kind));
+            }
+            if (name != sLastScreenName) {
+                if (runtime.config.debugScreens) logger().info("[AnimatedMojang] Top screen: '", name, "'");
+                sLastScreenName = name;
+                onScreenNameChanged(name);
             }
         }
     }
@@ -892,7 +979,8 @@ static void Hooked_glClear(GLbitfield mask) {
     runtime.caveRenderer.serviceRelease(); // honours stop() requests on the thread that owns the context
     if (!(mask & GL_COLOR_BUFFER_BIT) || !active.load() || !runtime.config.caveBackground) return;
 
-    if (!sNormalLoadingComplete.load() && (sIsMainMenu.load() || !sIsLoading.load())) onNormalLoadingComplete();
+    if (!sUpdateHookInstalled.load() && !sNormalLoadingComplete.load() && (sIsMainMenu.load() || !sIsLoading.load()))
+        onNormalLoadingComplete(); // legacy guess, only when the ClientInstance::update hook is unavailable
 
     if (!isMainMenuActive()) {
         // Never leave the UI masked after leaving the menu / when the cave is unusable.
@@ -1203,8 +1291,14 @@ bool installHooks() {
                                   &Hooked_inGamePlayScreenRender, sOriginalInGamePlayScreenRender);
     complete &= installInlineHook(moduleBase, "ClientInstance::requestLeaveGame", resolved.leaveGame,
                                   &Hooked_clientInstanceRequestLeaveGame, sOriginalClientInstanceRequestLeaveGame);
-    complete &= installInlineHook(moduleBase, "ClientInstance::update", resolved.clientUpdate,
-                                  &Hooked_ClientInstance_update, sOriginalClientUpdate);
+    {
+        const bool updateHooked = installInlineHook(moduleBase, "ClientInstance::update", resolved.clientUpdate,
+                                                    &Hooked_ClientInstance_update, sOriginalClientUpdate);
+        sUpdateHookInstalled.store(updateHooked);
+        if (!updateHooked)
+            logger().warn("[AnimatedMojang] ClientInstance::update hook unavailable: falling back to the old loading heuristics.");
+        complete &= updateHooked;
+    }
     if (resolved.clientGetScreenName) {
         sGetScreenName = reinterpret_cast<GetScreenNameFn>(resolved.clientGetScreenName.address);
         logger().info("Resolved ClientInstance::getScreenName at ", reinterpret_cast<void*>(resolved.clientGetScreenName.address),
@@ -1292,6 +1386,8 @@ void start(Config const& config, std::filesystem::path const& modDirectory) {
     sIsInWorld.store(false);
     sIsLoading.store(true);
     sNormalLoadingComplete.store(false);
+    sInitFinished.store(false);
+    sSocialDrawerOpen.store(false);
 
     // CPU-only work (mesh, atlas, title metadata) starts right away on a low-priority thread so the
     // assets are ready before the first menu frame; GL objects are created on the render thread.
@@ -1304,6 +1400,7 @@ void stop() {
     skipAllowed.store(false);
     sSuppressUiDrawing.store(false);
     sScreenKind.store(static_cast<int>(ScreenKind::Unknown));
+    sSocialDrawerOpen.store(false);
     // The menu might still be waiting for the deferred construction; never leave it unbuilt.
     triggerPendingStartMenuConstruction();
     audio::shutdown();

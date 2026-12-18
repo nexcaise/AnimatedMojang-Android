@@ -43,17 +43,24 @@ inline bool isSocialDrawerRoute(std::string_view route) {
     const auto is = [&](std::string_view root) {
         return route == root || (route.starts_with(root) && route.size() > root.size() && route[root.size()] == '/');
     };
-    for (auto root : {"/friends-drawer", "/gifting-friends", "/add-friend", "/invites", "/activities",
-            "/blocklist", "/member-settings", "/people"})
+    for (auto root : {"/friends-drawer", "/friends", "/friend", "/social", "/social-drawer", "/gifting-friends",
+            "/add-friend", "/add-friends", "/friend-requests", "/invites", "/activities", "/blocklist",
+            "/member-settings", "/people"})
         if (is(root)) return true;
     return false;
 }
+// OreUI screens are reported as "<shell> - <annotation>": the shell is shared by every OreUI page, the annotation
+// (or a "#/route" fragment) says which page it is. The whole name is therefore inspected, not only the shell.
 inline bool isSocialDrawerScreen(std::string_view name) {
-    name = name.substr(0, name.find(" - "));
+    if (const auto sep = name.find(" - "); sep != std::string_view::npos && isSocialDrawerRoute(name.substr(sep + 3)))
+        return true;
+    if (isSocialDrawerRoute(name)) return true;
     std::string key;
     for (unsigned char c : name) if (std::isalnum(c)) key += static_cast<char>(std::tolower(c));
-    return key.find("friendsdrawer") != std::string::npos || key.find("social") != std::string::npos
-        || key.find("gifting") != std::string::npos;
+    for (std::string_view word : {"friendsdrawer", "socialdrawer", "social", "gifting", "friendslist", "addfriend",
+            "friendrequest"})
+        if (key.find(word) != std::string::npos) return true;
+    return false;
 }
 inline std::optional<CavePage> cavePageForScreen(std::string_view name) {
     // Explicit aliases only; loading, HUD and unknown modal screens retain the parent camera.
