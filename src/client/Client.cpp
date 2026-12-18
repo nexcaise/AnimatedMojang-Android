@@ -16,6 +16,13 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
+#include <elf.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <cstdio>
+#include <cstring>
+
 #include "minsa/api/Minsa.h"
 
 #include "PathView.h"
@@ -970,29 +977,168 @@ bool installInlineHook(minsa::memory::Address moduleBase, const char* name,
     return true;
 }
 
+// ---- Fallback GOT patcher -------------------------------------------------------------------------------------------
+// minsa::memory::hookGOT() refuses a symbol whose slot no longer holds the loader-resolved address, e.g. when another
+// mod (shader loader, ResourceCore, ...) already hooked glClear in this library, so it returned false for glClear while
+// glColorMask / eglSwapBuffers worked. This patcher walks libminecraftpe.so's own dynamic relocations
+// (JUMP_SLOT + GLOB_DAT), swaps whatever the slot currently holds for our detour and hands that value back as the
+// "original", so it chains correctly behind any hook that is already installed.
+namespace gotpatch {
+
+struct ModuleInfo {
+    std::string_view name;
+    uintptr_t bias = 0;
+    const ElfW(Phdr)* phdr = nullptr;
+    int phnum = 0;
+    bool found = false;
+};
+
+static int findModule(dl_phdr_info* info, size_t, void* data) {
+    auto* m = static_cast<ModuleInfo*>(data);
+    if (!info->dlpi_name) return 0;
+    const std::string_view path{info->dlpi_name};
+    if (path.size() < m->name.size() || path.substr(path.size() - m->name.size()) != m->name) return 0;
+    m->bias = info->dlpi_addr;
+    m->phdr = info->dlpi_phdr;
+    m->phnum = info->dlpi_phnum;
+    m->found = true;
+    return 1;
+}
+
+// bionic keeps DT_* pointers unrelocated in the mapped .dynamic; other loaders relocate them in place.
+static uintptr_t dynPtr(uintptr_t value, uintptr_t bias) { return value >= bias ? value : value + bias; }
+
+// Original protection of the page that holds `address`, read from /proc/self/maps (PROT_READ when unknown).
+static int pageProtection(uintptr_t address) {
+    int prot = PROT_READ;
+    if (FILE* f = std::fopen("/proc/self/maps", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof(line), f)) {
+            unsigned long long lo = 0, hi = 0;
+            char perms[8] = {};
+            if (std::sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
+            if (address >= lo && address < hi) {
+                prot = 0;
+                if (perms[0] == 'r') prot |= PROT_READ;
+                if (perms[1] == 'w') prot |= PROT_WRITE;
+                if (perms[2] == 'x') prot |= PROT_EXEC;
+                break;
+            }
+        }
+        std::fclose(f);
+    }
+    return prot ? prot : PROT_READ;
+}
+
+static bool swapSlot(uintptr_t* slot, uintptr_t replacement, uintptr_t& previous) {
+    const auto page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
+    const uintptr_t start = reinterpret_cast<uintptr_t>(slot) & ~(page - 1);
+    const int originalProt = pageProtection(reinterpret_cast<uintptr_t>(slot));
+    if (mprotect(reinterpret_cast<void*>(start), page, PROT_READ | PROT_WRITE) != 0) return false;
+    previous = __atomic_exchange_n(slot, replacement, __ATOMIC_SEQ_CST);
+    mprotect(reinterpret_cast<void*>(start), page, originalProt);
+    return true;
+}
+
+// Patches every relocation of `symbol` in `moduleName`. `original` receives the value the first patched slot held.
+// Returns the number of slots patched.
+static int patch(std::string_view moduleName, std::string_view symbol, uintptr_t replacement, uintptr_t& original,
+                 std::string& failure) {
+    ModuleInfo module;
+    module.name = moduleName;
+    dl_iterate_phdr(&findModule, &module);
+    if (!module.found) { failure = "module not found by dl_iterate_phdr"; return 0; }
+
+    const ElfW(Dyn)* dyn = nullptr;
+    for (int i = 0; i < module.phnum; ++i)
+        if (module.phdr[i].p_type == PT_DYNAMIC) { dyn = reinterpret_cast<const ElfW(Dyn)*>(module.bias + module.phdr[i].p_vaddr); break; }
+    if (!dyn) { failure = "no PT_DYNAMIC"; return 0; }
+
+    const ElfW(Sym)* symtab = nullptr;
+    const char* strtab = nullptr;
+    const ElfW(Rela)* rela = nullptr;
+    const ElfW(Rela)* jmprel = nullptr;
+    size_t relaSize = 0, jmprelSize = 0;
+    for (; dyn->d_tag != DT_NULL; ++dyn) {
+        switch (dyn->d_tag) {
+        case DT_SYMTAB: symtab = reinterpret_cast<const ElfW(Sym)*>(dynPtr(dyn->d_un.d_ptr, module.bias)); break;
+        case DT_STRTAB: strtab = reinterpret_cast<const char*>(dynPtr(dyn->d_un.d_ptr, module.bias)); break;
+        case DT_RELA: rela = reinterpret_cast<const ElfW(Rela)*>(dynPtr(dyn->d_un.d_ptr, module.bias)); break;
+        case DT_RELASZ: relaSize = dyn->d_un.d_val; break;
+        case DT_JMPREL: jmprel = reinterpret_cast<const ElfW(Rela)*>(dynPtr(dyn->d_un.d_ptr, module.bias)); break;
+        case DT_PLTRELSZ: jmprelSize = dyn->d_un.d_val; break;
+        default: break;
+        }
+    }
+    if (!symtab || !strtab) { failure = "no DT_SYMTAB/DT_STRTAB"; return 0; }
+
+    int patched = 0;
+    bool haveOriginal = false;
+    auto scan = [&](const ElfW(Rela)* table, size_t bytes) {
+        if (!table) return;
+        const size_t count = bytes / sizeof(ElfW(Rela));
+        for (size_t i = 0; i < count; ++i) {
+            const auto type = ELF64_R_TYPE(table[i].r_info);
+            if (type != R_AARCH64_JUMP_SLOT && type != R_AARCH64_GLOB_DAT) continue;
+            const auto index = ELF64_R_SYM(table[i].r_info);
+            if (index == 0) continue;
+            if (std::strcmp(strtab + symtab[index].st_name, std::string(symbol).c_str()) != 0) continue;
+            auto* slot = reinterpret_cast<uintptr_t*>(module.bias + table[i].r_offset);
+            uintptr_t previous = 0;
+            if (!swapSlot(slot, replacement, previous)) { failure = "mprotect failed on GOT page"; continue; }
+            if (!haveOriginal) { original = previous; haveOriginal = true; }
+            ++patched;
+        }
+    };
+    scan(jmprel, jmprelSize);
+    scan(rela, relaSize);
+    if (patched == 0 && failure.empty()) failure = "no JUMP_SLOT/GLOB_DAT relocation for the symbol";
+    return patched;
+}
+
+} // namespace gotpatch
+
+// Order: 1) minsa hookGOT, 2) own GOT patch (chains behind hooks that are already installed), 3) inline hook on the
+// exported GLES/EGL function itself. Every step that fails logs why.
 template <typename Detour, typename Function>
 bool installGotHook(const char* name, const char* symbol, Detour detour, Function& original) {
+    const auto detourAddress = reinterpret_cast<minsa::memory::Address>(detour);
+
     minsa::memory::Address trampoline = 0;
-    const bool installed = minsa::memory::hookGOT(
-        signatures::MinecraftLibrary,
-        symbol,
-        reinterpret_cast<minsa::memory::Address>(detour),
-        &trampoline
-    );
-    if (!installed) {
-        logger().error("GOT hook FAILED [", name, "]: minsa::memory::hookGOT returned false for symbol '", symbol,
-                       "' in ", signatures::MinecraftLibrary, " (symbol has no GOT entry in this library or the entry could not be patched)");
-        sFailedHooks.push_back(std::string(name) + ": hookGOT returned false");
-        return false;
+    if (minsa::memory::hookGOT(signatures::MinecraftLibrary, symbol, detourAddress, &trampoline) && trampoline != 0) {
+        original = reinterpret_cast<Function>(trampoline);
+        logger().info("Hooked GOT symbol: ", name, " (", symbol, ")");
+        return true;
     }
-    if (trampoline == 0) {
-        logger().error("GOT hook FAILED [", name, "]: hookGOT succeeded but returned no original function for symbol '", symbol, "'");
-        sFailedHooks.push_back(std::string(name) + ": no original function");
-        return false;
+    logger().warn("GOT hook [", name, "]: minsa::memory::hookGOT failed for '", symbol,
+                  "' (slot probably already hooked by another mod); trying the direct GOT patch");
+
+    uintptr_t previous = 0;
+    std::string failure;
+    const int patched = gotpatch::patch(signatures::MinecraftLibrary, symbol, detourAddress, previous, failure);
+    if (patched > 0 && previous != 0) {
+        original = reinterpret_cast<Function>(previous);
+        logger().info("Hooked GOT symbol (direct patch, ", patched, " slot(s)): ", name, " (", symbol, ")");
+        return true;
     }
-    original = reinterpret_cast<Function>(trampoline);
-    logger().info("Hooked GOT symbol: ", name, " (", symbol, ")");
-    return true;
+    logger().warn("GOT hook [", name, "]: direct GOT patch failed: ", failure.empty() ? "empty original" : failure,
+                  "; trying an inline hook on the exported function");
+
+    static constexpr std::string_view kProviders[] = {"libGLESv2.so", "libEGL.so"};
+    for (const auto provider : kProviders) {
+        const auto target = minsa::memory::resolveSymbol(provider, symbol);
+        if (!target) continue;
+        minsa::memory::Address inlineTrampoline = 0;
+        if (minsa::memory::hook(target, detourAddress, &inlineTrampoline) == 0 && inlineTrampoline != 0) {
+            original = reinterpret_cast<Function>(inlineTrampoline);
+            logger().info("Hooked ", name, " inline in ", provider, " at ", reinterpret_cast<void*>(target));
+            return true;
+        }
+    }
+
+    logger().error("GOT hook FAILED [", name, "]: minsa hookGOT, direct GOT patch and inline hook all failed for '", symbol, "'");
+    sFailedHooks.push_back(std::string(name) + ": all hook strategies failed");
+    return false;
 }
 
 bool installHooks() {
