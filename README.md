@@ -1,6 +1,6 @@
 # Animated Mojang — Minsa Edition
 
-Native Android ARM64 port of Animated Mojang, using **Minsa** for inline and GOT hooks. Targets Minecraft Bedrock **1.26.70**.
+Native Android ARM64 port of Animated Mojang, using **Minsa** for inline and GOT hooks. Targets Minecraft Bedrock **1.26.70** and **1.26.71**.
 
 ## Features
 
@@ -35,20 +35,20 @@ Removed from the previous Android version because the Windows build does not hav
 
 | Item | Supported configuration |
 |---|---|
-| Minecraft Bedrock | 1.26.70 (no exact-version gate; each native hook requires a matching signature) |
+| Minecraft Bedrock | 1.26.70 and 1.26.71 (no exact-version gate; each native hook requires a matching signature) |
 | Android | API 28 or newer |
 | ABI | `arm64-v8a` |
 | Graphics | OpenGL ES 3.x / EGL |
 | Hook framework | Minsa (headers and link-time stub bundled; the runtime is provided by the launcher/loader) |
 | Package | LeviPack |
 
-The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. All 23 engine targets use one fixed byte signature each; there are no fallback candidates and no vtable (symbol + slot index) targets. The RTTI names of the hooked classes are stripped from `libminecraftpe.so` 1.26.70, so Minsa's RTTI-based vtable lookup cannot find them; the eleven virtual functions are matched by the prologue of their own implementation instead. Minsa's `resolveSignature()` is called once per declared pattern and searches the executable region of `libminecraftpe.so`. If a pattern does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects another build, but the fixed values target 1.26.70 only.
+The runtime does not compare a Minecraft version string or GNU Build ID, and it has no RVA allowlist. All 23 engine targets use one fixed byte signature each; there are no fallback candidates and no vtable (symbol + slot index) targets. The RTTI names of the hooked classes are stripped from `libminecraftpe.so` 1.26.70, so Minsa's RTTI-based vtable lookup cannot find them; the eleven virtual functions are matched by the prologue of their own implementation instead. Minsa's `resolveSignature()` is called once per declared pattern and searches the executable region of `libminecraftpe.so`. If a pattern does not resolve, that individual hook is skipped (the reason is logged) while the remaining hooks are still attempted. No version gate rejects another build, but the fixed values target 1.26.70 and 1.26.71.
 
 The patterns wildcard every position-dependent instruction (`bl`/`b`/`cbz`/`tbz`, `adrp` and the `add`/`ldr` that use its page offset), so they survive a relink of the same game version. To verify them against a game binary (or to see what breaks after an update), run `python3 tools/check_signatures.py path/to/libminecraftpe.so`; it reports each signature as found, missing or ambiguous.
 
 The Play button handler has a second, independent pattern (`PlayButtonFallback`) that ignores the function prologue and is tried only when the primary one does not resolve; the startup log then shows `(signature (fallback))` for that hook.
 
-All 23 patterns were checked against the 1.26.70 `libminecraftpe.so` (static analysis only, not an on-device run): each one matches exactly once and at the intended function entry. 22 of them were derived from, and cross-checked against, the 1.26.66 build as well. Compatibility remains **signature-dependent, not version-guaranteed**. When Mojang changes a function, replace that function's pattern in `src/client/Signatures.h`; no per-version RVA table or edit in `Client.cpp` is needed.
+All 23 patterns were checked against the 1.26.70 and the 1.26.71 `libminecraftpe.so` (static analysis only, not an on-device run): each one matches exactly once, and in 1.26.71 every hit is the same function as in 1.26.70 (body similarity 60-64 of 64 instructions, no pattern had to change). The hook targets' entry instructions are safe to relocate and the imports/exports the mod uses (`glClear`, `glColorMask`, `eglSwapBuffers`, FMOD `System::update` / `createChannelGroup`, `MainActivity.nativeBackPressed`) exist in both. Compatibility remains **signature-dependent, not version-guaranteed**. When Mojang changes a function, replace that function's pattern in `src/client/Signatures.h`; no per-version RVA table or edit in `Client.cpp` is needed.
 
 ## Project layout
 

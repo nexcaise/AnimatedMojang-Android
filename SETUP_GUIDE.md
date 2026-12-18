@@ -6,7 +6,7 @@
 - Android API 28 or newer.
 - A loader that can load a native mod exposing `PLGetModRegistration` or `JNI_OnLoad`.
 
-The fixed signatures in `src/client/Signatures.h` target Minecraft 1.26.70. The runtime has no exact-version gate: it checks for the known function signatures in the loaded `libminecraftpe.so`, and only successfully resolved functions receive hooks. Other versions can be supported by replacing the patterns with verified ones when Mojang changes the machine code.
+The fixed signatures in `src/client/Signatures.h` target Minecraft 1.26.70 and 1.26.71. The runtime has no exact-version gate: it checks for the known function signatures in the loaded `libminecraftpe.so`, and only successfully resolved functions receive hooks. Other versions can be supported by replacing the patterns with verified ones when Mojang changes the machine code.
 
 ## 2. Install
 

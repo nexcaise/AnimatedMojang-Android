@@ -19,7 +19,8 @@ inline constexpr std::string_view GlColorMask = "glColorMask";
 inline constexpr std::string_view EglSwapBuffers = "eglSwapBuffers";
 
 // ---------------------------------------------------------------------------
-// FIXED targets for Minecraft Bedrock Android arm64-v8a 1.26.70.
+// FIXED targets for Minecraft Bedrock Android arm64-v8a 1.26.70 and 1.26.71 (every pattern below matches exactly one
+// place in both builds, and in both it is the same function).
 // Every function has exactly ONE byte signature; there are no fallback
 // candidates. When a game update moves something, that hook is skipped and
 // the reason is written to the log; edit the value here.
@@ -224,7 +225,7 @@ inline Resolution resolveOne(std::string_view library, std::string_view pattern)
         return r;
     }
     r.failure = "signature not found in the executable region of " + std::string(MinecraftLibrary)
-        + " (this is not the 1.26.70 build these patterns were made for, or the code changed; run tools/check_signatures.py against the exact libminecraftpe.so). Pattern: " + std::string(pattern);
+        + " (this is not the 1.26.70 / 1.26.71 build these patterns were made for, or the code changed; run tools/check_signatures.py against the exact libminecraftpe.so). Pattern: " + std::string(pattern);
     return r;
 }
 

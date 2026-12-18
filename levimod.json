@@ -3,12 +3,13 @@
   "id": "animatedmojang",
   "version": "2.3.2",
   "minecraft_versions": [
-    "1.26.70"
+    "1.26.70",
+    "1.26.71"
   ],
   "info": {
     "name": "AnimatedMojang",
     "author": "NexCaise Team",
-    "description": "REQUIRE MINSA!, Animated Mojang Intro native mod powered by Minsa for Minecraft Bedrock Android arm64-v8a (Minecraft 1.26.70).",
+    "description": "REQUIRE MINSA!, Animated Mojang Intro native mod powered by Minsa for Minecraft Bedrock Android arm64-v8a (Minecraft 1.26.70 / 1.26.71).",
     "homepage_url": "https://github.com/NexCaise/AnimatedMojang-Android",
     "icon": "https://nexcaise.my.id/mc/creeper-logo.png",
     "tags": [
@@ -21,7 +22,7 @@
       "*.levipack"
     ],
     "labels": {
-      "animated_mojang.levipack": "LeviPack",
+      "animated_mojang.levipack": "LeviPack"
     }
   }
 }
