@@ -11,6 +11,14 @@ STAGE="$ROOT/dist/AnimatedMojang"
     exit 1
 }
 
+for required in \
+    resources/textures/animated_mojang/intro/baked/mojang_logo_0.png \
+    resources/textures/animated_mojang/intro/baked/loading_screen.png \
+    resources/data/normal_cave.particles \
+    resources/sounds/animated_mojang/startup.ogg; do
+    [ -s "$ROOT/$required" ] || { echo "Missing $required (run tools/bake_mojang_intro.py)" >&2; exit 1; }
+done
+
 rm -rf "$ROOT/dist"
 mkdir -p "$STAGE" "$(dirname "$OUT")"
 cp "$MOD_SO" "$STAGE/libAnimatedMojang.so"
@@ -18,11 +26,13 @@ cp "$ROOT/manifest.json" "$ROOT/icon.png" "$STAGE/"
 cp -R "$ROOT/config" "$STAGE/"
 cp -R "$ROOT/resources" "$STAGE/"
 rm -rf "$STAGE/resources/textures/animated_mojang/title/minecraft_animation"
-rm -f "$STAGE/resources/data/normal_cave.particles" "$STAGE/resources/data/normal_cave.schem"
+rm -f "$STAGE/resources/data/normal_cave.schem"
 rm -f "$STAGE/resources/textures/animated_mojang/cave/blocks.png" \
       "$STAGE/resources/textures/animated_mojang/cave/lava.png" \
       "$STAGE/resources/textures/animated_mojang/cave/loading_screen-100.png" \
       "$STAGE/resources/textures/animated_mojang/cave/particles.png"
+# the full-size Windows intro pictures are only inputs of tools/bake_mojang_intro.py; the phone uses the baked ones
+rm -rf "$STAGE/resources/textures/animated_mojang/intro/source"
 
 python3 - "$STAGE" "$OUT" <<'PY'
 import os, sys, zipfile

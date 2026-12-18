@@ -7,10 +7,9 @@ namespace animated_mojang {
 enum class Phase { Waiting, MenuOpening, MenuIdle };
 
 struct Timing {
-    double titleDelayMs      = 4000.0;
-    double menuRevealMs      = 6000.0;
-    double menuFadeMs        = 1500.0;
-    double cameraFlightMs    = 4000.0;
+    double titleDelayMs      = 1880.0;
+    double menuRevealMs      = 2700.0;
+    double menuFadeMs        = 500.0;
     double maxPresentationMs = 15000.0;
     double maxFrameStepMs    = 100.0;
 };
@@ -45,26 +44,19 @@ public:
         if (mPhase == Phase::MenuOpening
             && (!animateTitle || mNow - mStartedAt >= mTiming.maxPresentationMs
                 || elapsed
-                       >= std::max({mTiming.menuRevealMs + mTiming.menuFadeMs,
-                                   mTiming.titleDelayMs + 2000.0,
-                                   mTiming.cameraFlightMs}))) {
+                       >= std::max(mTiming.menuRevealMs + mTiming.menuFadeMs, mTiming.titleDelayMs + 69.0 * 40.0))) {
             mPhase = Phase::MenuIdle;
         }
         Frame result;
         result.phase     = mPhase;
         result.elapsedMs = elapsed;
         if (mPhase == Phase::MenuOpening) {
-            const double rawT = unit((elapsed - mTiming.menuRevealMs) / mTiming.menuFadeMs);
-            result.menuAlpha  = static_cast<float>(rawT * (2.0 - rawT)); // out_quad smooth deceleration
+            result.menuAlpha = unit((elapsed - mTiming.menuRevealMs) / mTiming.menuFadeMs);
             if (elapsed >= mTiming.titleDelayMs) {
-                // Title animates over 2.0s (from 4000ms to 6000ms), 69 frames (0 to 68)
-                const double titleProgress = (elapsed - mTiming.titleDelayMs) / 2000.0;
-                result.titleFrame = std::clamp(static_cast<int>(titleProgress * 68.0), 0, 68);
-            } else {
-                result.titleFrame = -1;
+                result.titleFrame = std::clamp(static_cast<int>((elapsed - mTiming.titleDelayMs) / 40.0), 0, 68);
             }
         } else if (mPhase == Phase::MenuIdle) {
-            result.menuAlpha  = 1.0f;
+            result.menuAlpha  = 1;
             result.titleFrame = 68;
         }
         return result;

@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace animated_mojang::scene {
@@ -44,8 +45,6 @@ struct TitleLayout {
     float centerY;   // visible logo centre Y / screen height
 };
 inline constexpr TitleLayout kTitleLayoutStart{0.5475f, 0.4992f, 0.2458f};    // start_screen
-inline constexpr TitleLayout kTitleLayoutProgress{0.5483f, 0.4994f, 0.1644f}; // world loading / saving progress
-inline constexpr TitleLayout kTitleLayoutPause{0.3504f, 0.2940f, 0.1338f};    // pause_screen (above the buttons)
 
 class CaveGlesRenderer {
 public:
@@ -57,6 +56,19 @@ public:
         float titleAlpha = 1.f;
         TitleLayout titleLayout = kTitleLayoutStart;
         bool captureBackground = false; // copy the finished cave+title into the fade texture
+        // Flame/smoke quads for this frame (triangle list; rgb = gray, a = opacity), built by CaveParticles.
+        std::span<const CaveGpuVertex> particles;
+        // The picture shown in front of the cave while the game loads / the finished Mojang card. While one is
+        // visible the cave is drawn by the OpenGL ES pass (it needs the shared depth buffer).
+        enum class Backdrop { None, Loading, Card };
+        Backdrop backdrop = Backdrop::None;
+        float backdropAlpha = 0.f;
+        // The Mojang Studios overlay (dark fill, logo frame, STUDIOS text), drawn over everything.
+        struct Intro {
+            bool active = false;
+            float overlayAlpha = 0.f, logoAlpha = 0.f, studiosAlpha = 0.f;
+            int logoFrame = 0;
+        } intro;
     };
 
     CaveGlesRenderer();
@@ -75,6 +87,15 @@ public:
     // Render thread: frees GL objects if a release was requested from another thread (mod disable).
     void serviceRelease();
     bool failed() const { return mStatus.load() == Status::Failed; }
+    // True once the intro pictures (loading picture, logo pages, STUDIOS, card) decoded; false when a file is
+    // missing, in which case the Mojang intro is skipped. Valid after the CPU load finished.
+    bool introAvailable() const { return mIntroAvailable.load(); }
+    // Render thread: the intro textures are uploaded and can be drawn.
+    bool introReady() const { return mIntroUploaded; }
+    // Render thread: the finished Mojang card is still resident (it is freed by retireIntro()).
+    bool cardReady() const { return mCardTex != 0; }
+    // Render thread: frees the logo, STUDIOS and card textures once the intro is over (the loading picture stays).
+    void retireIntro();
     bool ready() const { return mGlReady.load(); }
 
     // ---- render thread ----------------------------------------------------------------------
@@ -83,14 +104,16 @@ public:
     bool prepare();
     bool drawFrame(FrameParams const& params);
     bool renderFadeOverlay(float screenWidth, float screenHeight, float overlayAlpha);
-    // Draws only the resting (final) title frame on top of the current frame, without the cave.
-    // Used for screens outside the Start Menu that must still show the replacement logo (pause, modal progress).
-    bool renderTitleOverlay(float screenWidth, float screenHeight, float alpha, TitleLayout const& layout);
     void destroy(bool contextLost);
 
 private:
     enum class Status : int { Idle, Loading, Ready, Failed };
 
+    struct IntroCpu {
+        Rgba8Image loading, card, studios;
+        std::array<Rgba8Image, 2> logo;
+        bool complete() const { return loading && card && studios && logo[0] && logo[1]; }
+    };
     struct LoadResult {
         bool ok = false;
         std::string error;
@@ -98,6 +121,8 @@ private:
         Rgba8Image atlas;
         std::optional<TitleAtlasInfo> title;
         std::string titleError;
+        IntroCpu intro;
+        std::string introError;
     };
     static LoadResult loadAll(std::filesystem::path modDirectory);
 
@@ -127,6 +152,13 @@ private:
     void drawCave(FrameParams const& p);
     void drawCaveGl(FrameParams const& p, glm::mat4 const& mvp, float lavaOffset);
     void drawTitle(FrameParams const& p);
+    void drawBackdrop(FrameParams const& p, glm::mat4 const& mvp);
+    void drawParticles(std::span<const CaveGpuVertex> particles, glm::mat4 const& mvp);
+    void drawDynamic(std::span<const CaveGpuVertex> vertices);
+    void drawIntro(FrameParams const& p);
+    void drawQuad(float x, float y, float w, float h, float u, float v, float du, float dv, GLuint tex, float alpha,
+                  float r, float g, float b, float screenW, float screenH);
+    GLuint uploadTexture(Rgba8Image const& image, GLenum filter, GLenum wrap);
     void captureFade(float w, float h);
     void drawFullscreenFade(float alpha);
 
@@ -168,6 +200,18 @@ private:
     GLint mLocRect = -1, mLocUv = -1, mLocAlpha = -1, mLocOpaque = -1;
     GLuint mFadeTex = 0;
     int mFadeW = 0, mFadeH = 0;
+    GLint mLocTint = -1;
+    // GL objects: particles + backdrop plane (same vertex format as the cave, alpha taken from the vertex)
+    GLuint mProgParticle = 0;
+    GLint mLocMvpParticle = -1;
+    GLuint mDynVao = 0, mDynVbo = 0;
+    GLuint mWhiteTex = 0;
+    // GL objects: intro
+    IntroCpu mIntroCpu;
+    std::atomic<bool> mIntroAvailable{false};
+    bool mIntroUploaded = false, mIntroRetired = false;
+    GLuint mLoadingTex = 0, mCardTex = 0, mStudiosTex = 0;
+    std::array<GLuint, 2> mLogoTex{};
 
     // Vulkan backend state
     struct EglInterop {
@@ -187,7 +231,6 @@ private:
     // title streaming state
     std::vector<TitlePage> mPages;
     bool mTitleSettled = false;
-    bool mOverlayMode = false; // overlay draw in progress: stream only the resting page
     int mPriorityPage = -1;
     bool mWarnedTitle = false;
 

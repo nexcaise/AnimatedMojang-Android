@@ -19,10 +19,13 @@
 #include "minsa/api/Minsa.h"
 
 #include "PathView.h"
+#include "animation/MojangIntro.h"
 #include "animation/Timeline.h"
 #include "mod/MyMod.h"
 #include "scene/CaveCamera.h"
+#include "runtime/StartupSound.h"
 #include "scene/CaveGlesRenderer.h"
+#include "scene/CaveParticles.h"
 
 // Opaque engine types: only ever passed through, never dereferenced.
 class MinecraftUIRenderContext;
@@ -33,11 +36,11 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// Presentation timeline (ms since the intro started)
-constexpr double kTitleStartMs = 4000.0;     // title animation begins
-constexpr double kUiRevealMs = 6000.0;       // buttons start fading in
-constexpr double kUiFadeEndMs = 7500.0;      // ...and are fully visible
-constexpr double kAssetWaitTimeoutMs = 4000.0;
+// Presentation timeline: the Windows build's timings (animation/Timeline.h), ms since the opening started.
+constexpr Timing kTiming{};
+constexpr double kUiRevealMs = kTiming.menuRevealMs;                             // buttons start fading in (2.7 s)
+constexpr double kUiFadeEndMs = kTiming.menuRevealMs + kTiming.menuFadeMs;       // ...and are fully visible (3.2 s)
+constexpr double kParticleRebuildMs = 1000.0 / 30.0;                             // particle quads are rebuilt at 30 Hz
 
 struct Runtime {
     Config config;
@@ -53,6 +56,17 @@ struct Runtime {
     bool warnedAssetTimeout = false;
     double firstMenuRenderMs = -1;
     Frame frame;
+    // Mojang Studios intro (Windows: runtime.intro / introFrame)
+    MojangIntro intro;
+    IntroFrame introFrame;
+    double introReleasedAt = -1;
+    bool cardBackdrop = false;  // the opening plane shows the finished Mojang card instead of the loading picture
+    bool soundPending = false, soundFaded = false, userSkipped = false, fadeSound = false, soundPrepared = false;
+    // Cave particles (flame/smoke of the soul torches and the furnace)
+    scene::CaveParticles particles;
+    std::vector<scene::CaveGpuVertex> particleVertices;
+    double lastParticleBuildMs = -1;
+    std::uint64_t lastParticleRevision = ~0ull;
 };
 
 Runtime runtime;
@@ -80,10 +94,8 @@ std::atomic_bool sSuppressUiDrawing = false;
 // ClientInstance saved by the update hook once isInitFinished is true; used to ask for the current screen name.
 std::atomic<void*> sClientInstance{nullptr};
 // Current screen as reported by ClientInstance::getScreenName (updated every ClientInstance::update).
-//   Start    : "start_screen"                      -> replacement logo in the cave pass
-//   Pause    : "pause_screen"                      -> overlay logo above the pause buttons
-//   Progress : "progress.world_saving_progress_screen" / "world_loading_progress_screen" -> overlay logo
-enum class ScreenKind : int { Unknown = -1, Other = 0, Start = 1, Pause = 2, Progress = 3 };
+//   Start : "start_screen" -> replacement logo in the cave pass (like the Windows build, no other screen gets a logo)
+enum class ScreenKind : int { Unknown = -1, Other = 0, Start = 1 };
 std::atomic<int> sScreenKind{static_cast<int>(ScreenKind::Unknown)};
 std::atomic<int> sViewportW{0}, sViewportH{0}; // last menu viewport (avoids a glGetIntegerv per swap)
 
@@ -116,8 +128,21 @@ bool matches(std::vector<std::string> const& names, std::string const& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
 
-// Caller holds runtime.mutex.
-void updatePresentation(double time, bool foregroundMenu, bool ready) {
+// Skipping the opening also removes the Mojang intro that precedes it.
+void skipOpening() {
+    runtime.intro.skip();
+    runtime.timeline.skip();
+    runtime.cameraFrame.loadingBackdropAlpha = 0;
+}
+
+void useCardBackdrop(bool on) { runtime.cardBackdrop = on; }
+
+bool introWanted() {
+    return runtime.config.mojangLogoAnimation && runtime.config.caveBackground && runtime.caveRenderer.introAvailable();
+}
+
+// Caller holds runtime.mutex. `assetsReady`: cave renderer prepared (and its intro pictures uploaded).
+void updatePresentation(double time, bool foregroundMenu, bool assetsReady) {
     if (foregroundMenu && runtime.pendingReplay) {
         runtime.pendingReplay = false;
         runtime.timeline = Timeline{Timing{.maxPresentationMs = runtime.config.maxPresentationSeconds * 1000.0}};
@@ -129,12 +154,90 @@ void updatePresentation(double time, bool foregroundMenu, bool ready) {
         runtime.enteredMenu = true;
         if (runtime.firstMenuRenderMs < 0) runtime.firstMenuRenderMs = time;
     }
-    if (skipRequested.exchange(false)) runtime.timeline.skip();
-    runtime.frame = runtime.timeline.update(time, foregroundMenu, ready, runtime.config.minecraftTitleAnimation);
-    skipAllowed.store(foregroundMenu && runtime.frame.phase != Phase::MenuIdle);
+    const bool introEnabled = introWanted();
+    const bool ready = assetsReady && (!introEnabled || runtime.caveRenderer.introReady());
+
+    // The Mojang intro plays once loading has finished, before the first opening only.
+    if (introEnabled && foregroundMenu && ready && !runtime.intro.started()) {
+        runtime.intro.start(time);
+        runtime.soundPrepared = runtime.config.startupSound
+            && audio::prepare(runtime.modDirectory / "resources" / "sounds" / "animated_mojang" / runtime.config.startupSoundFile);
+    }
+    if (runtime.intro.started() && !runtime.introFrame.released
+        && time - runtime.intro.startedAt() >= runtime.config.maxPresentationSeconds * 1000.0)
+        runtime.intro.skip();
+    if (skipRequested.exchange(false)) {
+        runtime.userSkipped = true;
+        skipOpening();
+    }
+    runtime.introFrame = runtime.intro.update(time);
+    if (runtime.introFrame.requestSound) runtime.soundPending = true;
+    // Once the dark overlay covers the loading picture, prepare the card for the flight to dive past.
+    if (runtime.introFrame.active && !runtime.introFrame.released && runtime.introFrame.overlayAlpha >= 1
+        && runtime.config.mojangCardDive && runtime.config.caveBackground && runtime.config.minecraftTitleAnimation)
+        useCardBackdrop(true);
+    if (!runtime.introFrame.active && !runtime.intro.started()) useCardBackdrop(false);
+    const bool introDone = !introEnabled || runtime.introFrame.released;
+    runtime.frame = runtime.timeline.update(time, foregroundMenu && introDone, ready, runtime.config.minecraftTitleAnimation);
+    skipAllowed.store(foregroundMenu && (runtime.frame.phase != Phase::MenuIdle || runtime.introFrame.active));
     sPhase.store(runtime.frame.phase);
     sElapsedMs.store(runtime.frame.elapsedMs);
     sMenuAlpha.store(runtime.frame.menuAlpha);
+}
+
+// Caller holds runtime.mutex. Camera, then the intro overlay's hand-over to the opening flight (Windows updateCamera).
+void updateCamera(double time, scene::CavePage page) {
+    runtime.cameraFrame = runtime.camera.update(time, page, runtime.frame);
+    if (!runtime.introFrame.active || !runtime.introFrame.released) return;
+    if (runtime.introReleasedAt < 0) runtime.introReleasedAt = time;
+    if (!runtime.config.minecraftTitleAnimation) {
+        // No opening flight follows: fade the intro straight into the menu, and with it any part of the sound
+        // that belongs to the flight (a longer soundtrack would otherwise play over a still menu).
+        runtime.fadeSound = true;
+        runtime.introFrame.overlayAlpha = 1 - Timeline::unit((time - runtime.introReleasedAt) / 500);
+        runtime.introFrame.active = runtime.introFrame.overlayAlpha > 0;
+        if (!runtime.introFrame.active) runtime.intro.skip();
+        return;
+    }
+    // After the Mojang intro the flight dives past the finished card, like the original outro: the opening plane
+    // shows the card in place of the loading picture (which would show a progress bar again).
+    if (runtime.cardBackdrop && runtime.caveRenderer.cardReady()) {
+        runtime.introFrame.active = false;
+        if (runtime.cameraFrame.loadingBackdropAlpha <= 0 && runtime.frame.phase != Phase::Waiting) {
+            // Retire the intro once the plane has faded, so a later replay shows the loading picture again.
+            runtime.intro.skip();
+            useCardBackdrop(false);
+            runtime.caveRenderer.retireIntro();
+        }
+        return;
+    }
+    // Without the card, the overlay itself stays over the start of the flight and fades on the plane's schedule.
+    runtime.introFrame.overlayAlpha = runtime.cameraFrame.loadingBackdropAlpha;
+    runtime.introFrame.active = runtime.introFrame.overlayAlpha > 0;
+    if (!runtime.introFrame.active && runtime.frame.phase != Phase::Waiting) {
+        runtime.intro.skip();
+        runtime.caveRenderer.retireIntro();
+    }
+}
+
+// Startup sound and menu-music hold (Windows: updateStartupSound / updateMenuMusic). Render thread, every menu frame.
+void updateAudio(double time) {
+    audio::update(time);
+    if (runtime.soundPending) {
+        runtime.soundPending = false;
+        const bool started = runtime.soundPrepared && audio::start(static_cast<float>(runtime.config.startupSoundVolume));
+        runtime.intro.soundResult(time, started);
+    }
+    if ((runtime.userSkipped || runtime.fadeSound) && !runtime.soundFaded) {
+        runtime.soundFaded = true;
+        audio::fadeOut(runtime.userSkipped ? 300.0 : 500.0);
+    }
+    if (runtime.config.holdMenuMusic) {
+        const bool holding = (runtime.introFrame.active && !runtime.introFrame.released) || audio::playing();
+        audio::holdMenuMusic(holding);
+    } else {
+        audio::holdMenuMusic(false);
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -149,6 +252,8 @@ static int Hooked_ScreenTechStackSelector_getTechStackForScreen(void* self, std:
     if (active.load()) {
         std::string lowerName = name;
         for (char& c : lowerName) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+        if (runtime.config.debugScreens) logger().info("[AnimatedMojang] Screen: ", name);
 
         // Internal engine transition route between menus: ignore and do not reset start screen state
         if (lowerName.find("pre-start") != std::string::npos) {
@@ -203,8 +308,8 @@ static int Hooked_ScreenTechStackSelector_getTechStackForScreen(void* self, std:
                 sModalDialogueActive.store(false);
             }
         }
-        if (isStart || name == "/start-from-template") {
-            return 0; // TechStack::JsonUI (0)
+        if ((isStart || name == "/start-from-template") && runtime.config.preferJsonMainMenu) {
+            return 0; // TechStack::JsonUI (0): the replacement title and camera live on the JSON start screen
         }
     }
     return sOriginalGetTechStack ? sOriginalGetTechStack(self, name) : 0;
@@ -263,7 +368,7 @@ static void Hooked_StartMenuScreenController_onOpen(void* self) {
         if (sPhase.load() == Phase::MenuOpening && sElapsedMs.load() < kUiRevealMs) {
             sPendingMenuOpenSelf = self;
             sMenuOpenConstructed.store(false);
-            logger().info("[AnimatedMojang] Deferring Start Menu construction until the intro reaches 6.0s...");
+            logger().info("[AnimatedMojang] Deferring Start Menu construction until the buttons are revealed (", kUiRevealMs, " ms)...");
             return;
         }
 
@@ -305,7 +410,7 @@ static void Hooked_StartMenuScreenController_tick(void* self) {
 
         if (sPendingMenuOpenSelf != nullptr) {
             if (introFinishedForMenu()) triggerPendingStartMenuConstruction();
-            else return; // do not tick unconstructed menu controls before 6.0s
+            else return; // do not tick unconstructed menu controls before the reveal
         }
     }
     if (sOriginalMenuTick) sOriginalMenuTick(self);
@@ -356,8 +461,7 @@ static void returnToMainPage() {
 // Returns false when the click must be swallowed (input is blocked during the intro).
 static bool onStartMenuButton(ButtonSpec const& spec) {
     if (!active.load()) return true;
-    if (spec.navigates && runtime.config.blockMenuInputDuringIntro && sPhase.load() == Phase::MenuOpening
-        && sMenuAlpha.load() < 0.95f) {
+    if (runtime.config.blockMenuInputDuringIntro && sPhase.load() != Phase::MenuIdle && sMenuAlpha.load() < 0.95f) {
         return false;
     }
     logger().info("[AnimatedMojang] Button clicked: ", spec.label);
@@ -386,6 +490,20 @@ static void Hooked_Menu_Exit(void* a0, void* a1, void* a2) {
         returnToMainPage();
     }
     if (sOriginalMenuExit) sOriginalMenuExit(a0, a1, a2);
+}
+
+// 2n. MainActivity.nativeBackPressed (JNI export of libminecraftpe.so): the Android Back key, the equivalent of the
+// Windows build's Escape. While the intro or the opening flight plays it skips them (and is consumed); otherwise the
+// game handles it as usual.
+using BackPressedFn = void (*)(void*, void*);
+static BackPressedFn sOriginalBackPressed = nullptr;
+static void Hooked_nativeBackPressed(void* env, void* activity) {
+    if (active.load() && skipAllowed.load() && !sIsInWorld.load()) {
+        logger().info("[AnimatedMojang] Back pressed -> skipping the intro / opening");
+        skipRequested.store(true);
+        return;
+    }
+    if (sOriginalBackPressed) sOriginalBackPressed(env, activity);
 }
 
 // 2l. OreUI Router::navigate(route, action)
@@ -465,8 +583,8 @@ static std::uintptr_t Hooked_Router_navigate(void* self, std::string const* rout
 
 // 2m. ClientInstance::update(isInitFinished, allowGameUpdate) -> bool
 // Saves the ClientInstance (only once the game finished initializing) and, after the real update, asks
-// ClientInstance::getScreenName() (resolved by its own signature) for the current screen so pause_screen and
-// modal_progress_screen can show the replacement logo.
+// ClientInstance::getScreenName() (resolved by its own signature) for the current screen, so the replacement
+// title is only drawn while the start screen is in front.
 using ClientUpdateFn = bool (*)(void*, bool, bool);
 static ClientUpdateFn sOriginalClientUpdate = nullptr;
 using GetScreenNameFn = std::string (*)(void*);
@@ -475,9 +593,6 @@ static GetScreenNameFn sGetScreenName = nullptr;
 static ScreenKind classifyScreen(std::string_view name, ScreenKind previous) {
     const std::string_view base = name.substr(0, name.find(" - "));
     if (base == "start_screen") return ScreenKind::Start;
-    if (name.find("pause_screen") != std::string_view::npos) return ScreenKind::Pause;
-    if (name.find("world_saving_progress_screen") != std::string_view::npos
-        || name.find("world_loading_progress_screen") != std::string_view::npos) return ScreenKind::Progress;
     // The Social drawer sits on top of the Start Menu: it keeps the replacement title.
     if (previous == ScreenKind::Start && scene::isSocialDrawerScreen(name)) return ScreenKind::Start;
     return ScreenKind::Other;
@@ -640,7 +755,7 @@ static bool Hooked_ZipPack_getAsset(void* self, const ::Core::PathView& packRela
 }
 
 // 9. glColorMask via GOT Relocation Hook
-// During the first 6.0s on the Start Menu, all UI color writes are masked off so the buttons stay hidden.
+// Until the buttons are revealed (2.7 s into the opening, after the Mojang intro), all UI color writes are masked off.
 using GlColorMaskFn = void (*)(GLboolean, GLboolean, GLboolean, GLboolean);
 static GlColorMaskFn sOriginalGlColorMask = nullptr;
 
@@ -667,24 +782,26 @@ static void renderMenuFrame(float width, float height, double time) {
     }
 
     Frame frame;
+    IntroFrame introFrame;
     scene::CaveCameraFrame cam;
     scene::CavePage page;
     bool entered, timedOut;
     {
         std::lock_guard guard(R.mutex);
-        timedOut = R.firstMenuRenderMs >= 0 && time - R.firstMenuRenderMs > kAssetWaitTimeoutMs;
+        timedOut = R.firstMenuRenderMs >= 0 && time - R.firstMenuRenderMs > R.config.maxPresentationSeconds * 1000.0;
         entered = R.enteredMenu;
         if (!rendererReady && timedOut) {
             if (!R.warnedAssetTimeout) {
                 R.warnedAssetTimeout = true;
-                logger().warn("[AnimatedMojang] Cave assets did not become ready within 4s; showing the plain menu.");
+                logger().warn("[AnimatedMojang] Opening resources unavailable; showing the plain menu without camera flight.");
             }
         } else {
             updatePresentation(time, R.enteredMenu, rendererReady);
             page = sCurrentPage.load();
-            R.cameraFrame = R.camera.update(time, page, R.frame);
+            updateCamera(time, page);
             frame = R.frame;
             cam = R.cameraFrame;
+            introFrame = R.introFrame;
         }
     }
     if (!rendererReady && timedOut) { // give the user a usable menu instead of a black screen
@@ -703,6 +820,28 @@ static void renderMenuFrame(float width, float height, double time) {
     const double motionTime = cam.motionTimeMs > 0.0 ? cam.motionTimeMs : time;
     params.view = scene::caveView(cam.pose, motionTime);
 
+    // Flame and smoke particles: simulated at 20 Hz, quads rebuilt at 30 Hz (or when the camera moved a step).
+    if (R.config.caveBackground && R.particles.loaded()) {
+        std::lock_guard guard(R.mutex);
+        R.particles.update(time, glm::vec3{glm::inverse(params.view)[3]});
+        if (time - R.lastParticleBuildMs >= kParticleRebuildMs || cam.revision != R.lastParticleRevision) {
+            R.lastParticleBuildMs = time;
+            R.lastParticleRevision = cam.revision;
+            R.particleVertices.clear();
+            R.particles.build(params.view, R.particleVertices);
+        }
+        params.particles = R.particleVertices;
+    }
+    // The picture hung in front of the cave while loading / at the start of the flight, and the Mojang overlay.
+    if (R.config.caveBackground && cam.loadingBackdropAlpha > 0.f) {
+        params.backdrop = R.cardBackdrop && R.caveRenderer.cardReady() ? scene::CaveGlesRenderer::FrameParams::Backdrop::Card
+                                                                        : scene::CaveGlesRenderer::FrameParams::Backdrop::Loading;
+        params.backdropAlpha = cam.loadingBackdropAlpha;
+    }
+    if (introFrame.active) {
+        params.intro = {true, introFrame.overlayAlpha, introFrame.logoAlpha, introFrame.studiosAlpha, introFrame.logoFrame};
+    }
+
     // Title: only on the main start screen, never over dialogues or sub-screens.
     // The screen name from ClientInstance::getScreenName decides ("start_screen"); the flag heuristics are only
     // the fallback while no name is available (ClientInstance not saved yet or getScreenName unresolved).
@@ -712,19 +851,18 @@ static void renderMenuFrame(float width, float height, double time) {
         : screenKind == ScreenKind::Start;
     const bool isStartScreenActive = startByState && page == scene::CavePage::Main;
     if (isStartScreenActive && frame.titleFrame >= 0 && R.config.minecraftTitleAnimation) {
-        float alpha = cam.titleAlpha;
-        if (frame.phase == Phase::MenuOpening && frame.elapsedMs < kUiRevealMs)
-            alpha = frame.elapsedMs >= kTitleStartMs ? 1.0f : 0.0f;
+        const float alpha = cam.titleAlpha;
         if (alpha > 0.01f) {
             params.titleFrame = frame.titleFrame;
             params.titleAlpha = alpha;
         }
     }
-    // While buttons fade in (6.0s - 7.5s) keep a clean copy of cave + title for the overlay pass.
+    // While buttons fade in (2.7s - 3.2s) keep a clean copy of cave + title for the overlay pass.
     params.captureBackground = page == scene::CavePage::Main && frame.phase == Phase::MenuOpening
         && frame.elapsedMs >= kUiRevealMs && frame.elapsedMs < kUiFadeEndMs;
 
     R.caveRenderer.drawFrame(params);
+    updateAudio(time);
 
     // During the intro suppress all UI color writes (buttons hidden); afterwards let the UI through.
     const bool hideUi = page == scene::CavePage::Main
@@ -752,6 +890,7 @@ static void Hooked_glClear(GLbitfield mask) {
     if (!isMainMenuActive()) {
         // Never leave the UI masked after leaving the menu / when the cave is unusable.
         if (sSuppressUiDrawing.load(std::memory_order_relaxed)) sSuppressUiDrawing.store(false);
+        skipAllowed.store(false); // the Back key belongs to the game again (loading screens, worlds)
         return;
     }
 
@@ -777,26 +916,16 @@ static EGLBoolean Hooked_eglSwapBuffers(EGLDisplay dpy, EGLSurface surf) {
     if (sSuppressUiDrawing.load(std::memory_order_relaxed) && sOriginalGlColorMask)
         sOriginalGlColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-    // Slow fade-in of the start screen buttons (6.0s -> 7.5s): lock-free, uses the published snapshot.
+    // Fade-in of the start screen buttons (2.7 s -> 3.2 s, linear like the Windows build): lock-free snapshot.
     if (active.load() && !sIsInWorld.load() && sCurrentPage.load() == scene::CavePage::Main
         && sPhase.load() == Phase::MenuOpening) {
         const double elapsed = sElapsedMs.load();
         if (elapsed >= kUiRevealMs && elapsed < kUiFadeEndMs) {
             const float progress = std::clamp(static_cast<float>((elapsed - kUiRevealMs) / (kUiFadeEndMs - kUiRevealMs)), 0.0f, 1.0f);
-            const float smooth = progress * progress * (3.0f - 2.0f * progress);
             const int w = sViewportW.load(std::memory_order_relaxed), h = sViewportH.load(std::memory_order_relaxed);
             if (w > 0 && h > 0)
-                runtime.caveRenderer.renderFadeOverlay(static_cast<float>(w), static_cast<float>(h), 1.0f - smooth);
+                runtime.caveRenderer.renderFadeOverlay(static_cast<float>(w), static_cast<float>(h), 1.0f - progress);
         }
-    }
-    // Pause screen / world saving+loading progress screens: replacement logo on top of the finished frame,
-    // placed exactly where the original logo of that screen is.
-    const auto overlayKind = static_cast<ScreenKind>(sScreenKind.load(std::memory_order_relaxed));
-    if ((overlayKind == ScreenKind::Pause || overlayKind == ScreenKind::Progress) && active.load(std::memory_order_relaxed)) {
-        EGLint w = 0, h = 0;
-        if (eglQuerySurface(dpy, surf, EGL_WIDTH, &w) && eglQuerySurface(dpy, surf, EGL_HEIGHT, &h) && w >= 400 && h >= 300)
-            runtime.caveRenderer.renderTitleOverlay(static_cast<float>(w), static_cast<float>(h), 1.0f,
-                overlayKind == ScreenKind::Pause ? scene::kTitleLayoutPause : scene::kTitleLayoutProgress);
     }
     return sOriginalEglSwapBuffers ? sOriginalEglSwapBuffers(dpy, surf) : EGL_TRUE;
 }
@@ -909,6 +1038,17 @@ bool installHooks() {
                                   &ButtonHook<8>::hooked, ButtonHook<8>::original);
     complete &= installInlineHook(moduleBase, "Menu exit", resolved.menuExit,
                                   &Hooked_Menu_Exit, sOriginalMenuExit);
+    {
+        const auto back = minsa::memory::resolveSymbol(signatures::MinecraftLibrary, "Java_com_mojang_minecraftpe_MainActivity_nativeBackPressed");
+        minsa::memory::Address trampoline = 0;
+        if (back && minsa::memory::hook(back, reinterpret_cast<minsa::memory::Address>(&Hooked_nativeBackPressed), &trampoline) == 0) {
+            sOriginalBackPressed = reinterpret_cast<BackPressedFn>(trampoline);
+            logger().info("Back key hook installed (skips the intro like Escape on Windows).");
+        } else {
+            logger().warn("Back key hook unavailable: the intro cannot be skipped with the Back key.");
+        }
+    }
+    audio::installGameAudioHooks();
     complete &= installInlineHook(moduleBase, "OreUI Router::navigate", resolved.routeNavigate,
                                   &Hooked_Router_navigate, sOriginalRouteNavigate);
     complete &= installInlineHook(moduleBase, "ProgressBarRenderer::render", resolved.progressBar,
@@ -979,6 +1119,19 @@ void start(Config const& config, std::filesystem::path const& modDirectory) {
         runtime.cameraFrame = {};
         runtime.enteredMenu = runtime.pendingReplay = runtime.warnedAssetTimeout = false;
         runtime.firstMenuRenderMs = -1;
+        runtime.intro = MojangIntro{config.startupSound, config.startupSoundDelayMs, config.introFlightStartMs, config.mojangFadeIn};
+        runtime.introFrame = {};
+        runtime.introReleasedAt = -1;
+        runtime.cardBackdrop = false;
+        runtime.soundPending = runtime.soundFaded = runtime.userSkipped = runtime.fadeSound = runtime.soundPrepared = false;
+        runtime.particleVertices.clear();
+        runtime.lastParticleBuildMs = -1;
+        runtime.lastParticleRevision = ~0ull;
+        try {
+            runtime.particles.load(modDirectory / "resources" / "data" / "normal_cave.particles");
+        } catch (std::exception const& e) {
+            logger().warn("[AnimatedMojang] Cave particles unavailable (", e.what(), "); the cave is shown without flames and smoke.");
+        }
         sCurrentPage.store(scene::CavePage::Main);
         sPhase.store(Phase::Waiting);
         sElapsedMs.store(0.0);
@@ -1007,8 +1160,28 @@ void stop() {
     sScreenKind.store(static_cast<int>(ScreenKind::Unknown));
     // The menu might still be waiting for the deferred construction; never leave it unbuilt.
     triggerPendingStartMenuConstruction();
+    audio::shutdown();
     // GL objects can only be freed on the render thread: ask it to do so at its next glClear.
     runtime.caveRenderer.requestGlRelease();
+}
+
+void applyConfig(Config const& config) {
+    std::lock_guard guard(runtime.mutex);
+    const bool introParametersChanged = runtime.config.startupSound != config.startupSound
+        || runtime.config.startupSoundDelayMs != config.startupSoundDelayMs || runtime.config.introFlightStartMs != config.introFlightStartMs
+        || runtime.config.mojangFadeIn != config.mojangFadeIn;
+    runtime.config = config;
+    runtime.caveRenderer.configure(config.minecraftTitleAnimation, config.replayOnReturnToMenu);
+    runtime.caveRenderer.setPreferVulkan(config.preferVulkan());
+    sInterceptTitleTexture.store(config.minecraftTitleAnimation);
+    if (!runtime.intro.started() && introParametersChanged)
+        runtime.intro = MojangIntro{config.startupSound, config.startupSoundDelayMs, config.introFlightStartMs, config.mojangFadeIn};
+}
+
+void replayIntro() {
+    std::lock_guard guard(runtime.mutex);
+    runtime.pendingReplay = true;
+    runtime.caveRenderer.requestTitleReplay();
 }
 
 } // namespace animated_mojang::client

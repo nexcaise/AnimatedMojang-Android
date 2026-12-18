@@ -35,7 +35,10 @@ int main(){int fails=0;
   printf("textures: start=%d streamed(all pages)=%d after drawing resting frame=%d\n",before,t1,t2);
   CHECK(diff(f0,ref)>0,"title appears once its page is resident (frame differs)");
   CHECK(t1-before>=4 && t2<t1,"all 4 pages resident, then evicted to resting page only");
-  CHECK(t2==2,"after eviction exactly 2 textures live: cave atlas + resting title page");
+  // atlas + resting title page + 1x1 white + loading picture + (card, STUDIOS, 2 logo pages while the intro is alive)
+  CHECK(t2==2+2+4,"after eviction: atlas, resting title page, white, loading picture + 4 intro textures");
+  r.retireIntro();
+  CHECK(countTex()==2+2,"after retireIntro(): atlas, resting title page, white, loading picture only");
   // 2. dirty game state must not change the image and must be restored
   GLuint smp;glGenSamplers(1,&smp);glSamplerParameteri(smp,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glSamplerParameteri(smp,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glBindSampler(0,smp);
   glEnable(GL_SCISSOR_TEST);glScissor(10,10,50,50);glEnable(GL_STENCIL_TEST);glPixelStorei(GL_UNPACK_ROW_LENGTH,77);glDepthFunc(GL_GREATER);glClearDepthf(0.25f);glBlendFunc(GL_DST_COLOR,GL_ZERO);glColorMask(1,1,0,1);

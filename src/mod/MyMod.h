@@ -4,6 +4,7 @@
 #include "runtime/Logger.h"
 
 #include <filesystem>
+#include <mutex>
 
 namespace my_mod {
 
@@ -26,7 +27,14 @@ public:
     Logger& getLogger() { return mLogger; }
     const Logger& getLogger() const { return mLogger; }
 
+    // Mod Menu entry points: copy / replace / persist the live configuration.
+    animated_mojang::Config getConfig() const;
+    void setConfig(animated_mojang::Config next);
+    void setEnabled(bool enabled);
+
 private:
+    void saveConfig();
+    mutable std::mutex mConfigMutex;
     animated_mojang::Config mConfig;
     std::filesystem::path mModDir;
     std::filesystem::path mConfigDir;

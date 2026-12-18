@@ -19,6 +19,7 @@
 #include "scene/CaveCamera.h"
 #include "scene/CaveGlesRenderer.h"
 #include "scene/CaveModel.h"
+#include "scene/CaveParticles.h"
 #include "scene/CaveVulkan.h"
 
 namespace my_mod { MyMod& MyMod::getInstance() { static MyMod m; return m; } }
@@ -64,6 +65,9 @@ int main() {
     Rgba8Image atlas = decodeImageRgba(root / "resources/textures/animated_mojang/cave/atlas.png", &err);
     CaveMeshCpu mesh = buildCaveMesh(raw, &atlas);
     std::printf("mesh: %zu vertices, %u opaque + %u cutout indices\n", mesh.vertices.size(), mesh.opaqueIndexCount, mesh.cutoutIndexCount);
+
+    CaveParticles particleSim;
+    particleSim.load(root / "resources/data/normal_cave.particles");
 
     // ---- Vulkan ----
     CaveVulkan vk;
@@ -124,6 +128,10 @@ int main() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         CaveGlesRenderer::FrameParams p;
         p.width = float(c.w); p.height = float(c.h); p.timeMs = c.timeMs; p.view = caveView(c.pose, c.motionMs);
+        particleSim.update(c.timeMs, glm::vec3{glm::inverse(p.view)[3]});
+        std::vector<CaveGpuVertex> particles;
+        particleSim.build(p.view, particles);
+        p.particles = particles;
         gl.drawFrame(p);
         glFinish();
         std::vector<std::uint8_t> glRaw(size_t(c.w) * c.h * 4), glImg(glRaw.size());
@@ -134,7 +142,7 @@ int main() {
         // Vulkan
         glm::mat4 mvp = glm::perspective(glm::radians(50.0f), float(c.w) / float(c.h), 0.1f, 150.0f) * p.view;
         std::string e;
-        const bool rendered = vk.render(c.w, c.h, mvp, lavaOffsetV(c.timeMs), e);
+        const bool rendered = vk.render(c.w, c.h, mvp, lavaOffsetV(c.timeMs), particles, e);
         if (!rendered) std::printf("render error: %s\n", e.c_str());
         std::vector<std::uint8_t> v; int vw = 0, vh = 0;
         const bool read = vk.readLastFrame(v, vw, vh);
@@ -161,6 +169,7 @@ int main() {
             std::memcpy(&flipped[size_t(y) * c.w * 4], &vkImg[size_t(c.h - 1 - y) * c.w * 4], size_t(c.w) * 4);
 
         Diff good = compare(glImg, vkImg, c.w, c.h), bad = compare(glImg, flipped, c.w, c.h);
+        std::printf("    particle vertices: %zu\n", particles.size());
         std::printf("    coverage %.1f%%  mean|diff| %.3f  >16: %.3f%%  max %d   (flipped would be mean %.2f)\n",
                     100.0 * double(covered) / (double(c.w) * c.h), good.mean, 100.0 * good.badFrac, good.maxDiff, bad.mean);
         std::snprintf(label, sizeof(label), "[%d] matches the OpenGL ES pass (mean < 1.0, <1%% of pixels off)", index);

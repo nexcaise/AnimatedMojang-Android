@@ -23,6 +23,10 @@ if [ ! -f "$ROOT/resources/textures/animated_mojang/title/baked/title_atlas.json
     python3 "$ROOT/tools/bake_title_atlas.py"
 fi
 
+if [ ! -f "$ROOT/resources/textures/animated_mojang/intro/baked/mojang_logo_0.png" ]; then
+    python3 "$ROOT/tools/bake_mojang_intro.py"
+fi
+
 cmake -S "$ROOT" -B "$BUILD" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI=arm64-v8a \

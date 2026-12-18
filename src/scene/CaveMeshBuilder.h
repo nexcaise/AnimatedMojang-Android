@@ -22,7 +22,7 @@ namespace animated_mojang::scene {
 
 struct CaveGpuVertex {
     float x, y, z;
-    std::uint8_t r, g, b, lava; // lava: 255 = animated lava face
+    std::uint8_t r, g, b, lava; // lava: 255 = animated lava face (particle / backdrop passes: this byte is the opacity)
     float u, v;
 };
 static_assert(sizeof(CaveGpuVertex) == 24, "GPU vertex layout is 24 bytes");

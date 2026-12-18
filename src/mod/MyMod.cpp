@@ -1,5 +1,7 @@
 #include "mod/MyMod.h"
 #include "client/Client.h"
+#include "mod/ConfigIO.h"
+#include "mod/ModMenuBridge.h"
 
 #include <dlfcn.h>
 #include <algorithm>
@@ -99,35 +101,6 @@ std::vector<std::filesystem::path> findModDirectories() {
     return valid;
 }
 
-void loadConfig(const std::filesystem::path& file, animated_mojang::Config& config,
-                Logger& logger) {
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(file, error)) return;
-
-    try {
-        std::ifstream input(file);
-        const auto json = nlohmann::json::parse(input);
-        config.enabled = json.value("enabled", config.enabled);
-        config.minecraftTitleAnimation =
-            json.value("minecraftTitleAnimation", config.minecraftTitleAnimation);
-        config.caveBackground = json.value("caveBackground", config.caveBackground);
-        config.replayOnReturnToMenu =
-            json.value("replayOnReturnToMenu", config.replayOnReturnToMenu);
-        config.blockMenuInputDuringIntro =
-            json.value("blockMenuInputDuringIntro", config.blockMenuInputDuringIntro);
-        config.maxPresentationSeconds =
-            json.value("maxPresentationSeconds", config.maxPresentationSeconds);
-        config.renderer = json.value("renderer", config.renderer);
-        std::transform(config.renderer.begin(), config.renderer.end(), config.renderer.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (json.contains("menuScreenNames")) {
-            config.menuScreenNames = json.at("menuScreenNames").get<std::vector<std::string>>();
-        }
-    } catch (const std::exception& exception) {
-        logger.warn("Cannot parse config.json: ", exception.what(), "; using defaults.");
-    }
-}
-
 }
 
 MyMod& MyMod::getInstance() {
@@ -153,14 +126,34 @@ bool MyMod::load() {
         mLogger.warn("Could not find the resources directory. Looked beside the native library and in launcher profiles.");
     }
 
-    loadConfig(mConfigDir / "config.json", mConfig, mLogger);
+    {
+        std::string error;
+        const auto file = mConfigDir / "config.json";
+        const auto result = animated_mojang::loadConfigFile(file, mConfig, error);
+        if (result == animated_mojang::ConfigLoad::Invalid) {
+            mLogger.warn("Cannot parse config.json: ", error, "; using defaults.");
+            mConfig = animated_mojang::Config{};
+        }
+        // A missing, older (schema < 5) or corrected file is written back in the current schema, like on Windows.
+        if (result != animated_mojang::ConfigLoad::Loaded) saveConfig();
+    }
     animated_mojang::client::start(mConfig, mModDir);
+
+    // Configuration in the Minsa Mod Menu.
+    animated_mojang::modmenu::Hooks hooks;
+    hooks.get = [this] { return getConfig(); };
+    hooks.set = [this](animated_mojang::Config next) { setConfig(std::move(next)); };
+    hooks.setEnabled = [this](bool enabled) { setEnabled(enabled); };
+    hooks.replayOpening = [] { animated_mojang::client::replayIntro(); };
+    if (animated_mojang::modmenu::registerModule(mConfig, std::move(hooks))) mLogger.info("Registered with the Minsa Mod Menu.");
+    else mLogger.warn("Could not register with the Minsa Mod Menu.");
+
     mLogger.info("Initialization completed.");
     return true;
 }
 
 bool MyMod::enable() {
-    animated_mojang::client::start(mConfig, mModDir);
+    animated_mojang::client::start(getConfig(), mModDir);
     return true;
 }
 
@@ -170,8 +163,45 @@ bool MyMod::disable() {
 }
 
 bool MyMod::unload() {
+    animated_mojang::modmenu::unregisterModule();
     animated_mojang::client::stop();
     return true;
+}
+
+animated_mojang::Config MyMod::getConfig() const {
+    std::lock_guard lock(mConfigMutex);
+    return mConfig;
+}
+
+void MyMod::setConfig(animated_mojang::Config next) {
+    next.normalize();
+    next.version = 5;
+    {
+        std::lock_guard lock(mConfigMutex);
+        mConfig = next;
+    }
+    animated_mojang::client::applyConfig(next);
+    saveConfig();
+}
+
+void MyMod::setEnabled(bool enabled) {
+    auto next = getConfig();
+    if (next.enabled == enabled) return;
+    next.enabled = enabled;
+    {
+        std::lock_guard lock(mConfigMutex);
+        mConfig = next;
+    }
+    saveConfig();
+    if (enabled) animated_mojang::client::start(next, mModDir);
+    else animated_mojang::client::stop();
+}
+
+void MyMod::saveConfig() {
+    std::string error;
+    const auto copy = getConfig();
+    if (!animated_mojang::saveConfigFile(mConfigDir / "config.json", copy, error))
+        mLogger.warn("Could not save config.json: ", error);
 }
 
 }

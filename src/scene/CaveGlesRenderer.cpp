@@ -1,4 +1,6 @@
 #include "scene/CaveGlesRenderer.h"
+#include "animation/MojangIntro.h"
+#include "scene/CaveBackdrop.h"
 #include "scene/CaveModel.h"
 #include "mod/MyMod.h"
 
@@ -41,10 +43,18 @@ uniform mat4 u_mvp;
 uniform float u_lavaOffset;
 out vec3 v_color;
 out highp vec2 v_uv;
+#ifdef PARTICLE
+out float v_alpha;
+#endif
 void main() {
     gl_Position = u_mvp * vec4(a_position, 1.0);
     v_color = a_color.rgb;
+#ifdef PARTICLE
+    v_alpha = a_color.a; // opacity of this particle / of the backdrop picture
+    v_uv = a_uv;
+#else
     v_uv = a_uv + vec2(0.0, u_lavaOffset * a_color.a);
+#endif
 }
 )GLSL";
 
@@ -53,10 +63,17 @@ precision mediump float;
 uniform mediump sampler2D u_atlas;
 in vec3 v_color;
 in highp vec2 v_uv;
+#ifdef PARTICLE
+in float v_alpha;
+#endif
 out vec4 o_color;
 void main() {
     vec4 t = texture(u_atlas, v_uv);
-#ifdef CUTOUT
+#ifdef PARTICLE
+    float a = t.a * v_alpha;
+    if (a < 0.01) discard;
+    o_color = vec4(t.rgb * v_color, a);
+#elif defined(CUTOUT)
     if (t.a < 0.05) discard;
     o_color = vec4(t.rgb * v_color, t.a);
 #else
@@ -82,11 +99,13 @@ precision mediump float;
 uniform mediump sampler2D u_tex;
 uniform float u_alpha;
 uniform float u_opaque;
+uniform vec3 u_tint;
 in highp vec2 v_uv;
 out vec4 o_color;
 void main() {
     vec4 c = texture(u_tex, v_uv);
     c.a = mix(c.a, 1.0, u_opaque);
+    c.rgb *= u_tint;
     o_color = c * u_alpha; // premultiplied result
 }
 )GLSL";
@@ -277,6 +296,21 @@ CaveGlesRenderer::LoadResult CaveGlesRenderer::loadAll(std::filesystem::path mod
     TitleAtlasInfo info;
     if (parseTitleAtlas(titleJson, info, result.titleError)) result.title = std::move(info);
 
+    // Mojang Studios intro pictures (tools/bake_mojang_intro.py). Missing files only disable the intro.
+    {
+        const auto intro = resources / "textures" / "animated_mojang" / "intro" / "baked";
+        std::string error;
+        result.intro.loading = decodeImageRgba(intro / "loading_screen.png", &error);
+        if (result.intro.loading) result.intro.card = decodeImageRgba(intro / "mojang_card.png", &error);
+        if (result.intro.card) result.intro.studios = decodeImageRgba(intro / "studios.png", &error);
+        for (int i = 0; i < 2 && (i == 0 || result.intro.logo[0]); ++i)
+            if (result.intro.studios) result.intro.logo[i] = decodeImageRgba(intro / ("mojang_logo_" + std::to_string(i) + ".png"), &error);
+        if (!result.intro.complete()) {
+            result.introError = error;
+            result.intro = IntroCpu{};
+        }
+    }
+
     logger().info("CaveGlesRenderer: assets prepared in ", static_cast<int>(msSince(started)), " ms (",
                   result.mesh.sourceVertexCount, " -> ", result.mesh.vertices.size(), " vertices, ",
                   result.mesh.opaqueIndexCount / 3, " opaque + ", result.mesh.cutoutIndexCount / 3, " cutout triangles)");
@@ -298,6 +332,11 @@ bool CaveGlesRenderer::pollCpuLoad() {
     }
     mMesh = std::move(result.mesh);
     mAtlasImage = std::move(result.atlas);
+    mIntroCpu = std::move(result.intro);
+    mIntroAvailable.store(mIntroCpu.complete());
+    if (!mIntroCpu.complete())
+        logger().warn("CaveGlesRenderer: Mojang intro pictures unavailable (", result.introError,
+                      "); run tools/bake_mojang_intro.py. The intro is skipped.");
     mTitleInfo = std::move(result.title);
     if (mTitleInfo) {
         mPages.clear();
@@ -417,7 +456,8 @@ bool CaveGlesRenderer::initGl() {
     mProgOpaque = buildProgram(kCaveVs, kCaveFs, "", "cave-opaque");
     mProgCutout = buildProgram(kCaveVs, kCaveFs, "#define CUTOUT 1\n", "cave-cutout");
     mQuadProg = buildProgram(kQuadVs, kQuadFs, "", "quad");
-    bool ok = mProgOpaque && mProgCutout && mQuadProg;
+    mProgParticle = buildProgram(kCaveVs, kCaveFs, "#define PARTICLE 1\n", "cave-particle");
+    bool ok = mProgOpaque && mProgCutout && mQuadProg && mProgParticle;
 
     if (ok) {
         mLocMvpOpaque = glGetUniformLocation(mProgOpaque, "u_mvp");
@@ -434,6 +474,11 @@ bool CaveGlesRenderer::initGl() {
         mLocUv = glGetUniformLocation(mQuadProg, "u_uv");
         mLocAlpha = glGetUniformLocation(mQuadProg, "u_alpha");
         mLocOpaque = glGetUniformLocation(mQuadProg, "u_opaque");
+        mLocTint = glGetUniformLocation(mQuadProg, "u_tint");
+        glUniform3f(mLocTint, 1.f, 1.f, 1.f);
+        glUseProgram(mProgParticle);
+        glUniform1i(glGetUniformLocation(mProgParticle, "u_atlas"), 0);
+        mLocMvpParticle = glGetUniformLocation(mProgParticle, "u_mvp");
         glUseProgram(static_cast<GLuint>(prevProgram));
 
         // ---- cave geometry: one VAO, 24-byte vertices, 16-bit indices when they fit
@@ -484,6 +529,32 @@ bool CaveGlesRenderer::initGl() {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+
+        // ---- dynamic geometry (particles, backdrop plane): same 24-byte vertex, refilled every frame
+        glGenVertexArrays(1, &mDynVao);
+        glGenBuffers(1, &mDynVbo);
+        glBindVertexArray(mDynVao);
+        glBindBuffer(GL_ARRAY_BUFFER, mDynVbo);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(0));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<const void*>(12));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(16));
+
+        // ---- 1x1 white (solid fills through the quad program) + the intro pictures
+        const std::uint8_t white[4] = {255, 255, 255, 255};
+        glGenTextures(1, &mWhiteTex);
+        glBindTexture(GL_TEXTURE_2D, mWhiteTex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, white);
+        if (mIntroCpu.loading) mLoadingTex = uploadTexture(mIntroCpu.loading, GL_LINEAR, GL_CLAMP_TO_EDGE);
+        if (mIntroCpu.card && !mIntroRetired) {
+            mCardTex = uploadTexture(mIntroCpu.card, GL_LINEAR, GL_CLAMP_TO_EDGE);
+            mStudiosTex = uploadTexture(mIntroCpu.studios, GL_LINEAR, GL_CLAMP_TO_EDGE);
+            for (int i = 0; i < 2; ++i) mLogoTex[i] = uploadTexture(mIntroCpu.logo[i], GL_LINEAR, GL_CLAMP_TO_EDGE);
+        }
+        mIntroUploaded = mLoadingTex != 0 && (mIntroRetired || (mCardTex && mStudiosTex && mLogoTex[0] && mLogoTex[1]));
     }
 
     glBindVertexArray(static_cast<GLuint>(prevVao));
@@ -606,7 +677,7 @@ bool CaveGlesRenderer::bindVulkanTexture(std::string& error) {
 
 bool CaveGlesRenderer::drawCaveVulkan(FrameParams const& p, glm::mat4 const& mvp, float lavaOffset) {
     std::string error;
-    if (!mVulkan->render(static_cast<int>(p.width), static_cast<int>(p.height), mvp, lavaOffset, error)) {
+    if (!mVulkan->render(static_cast<int>(p.width), static_cast<int>(p.height), mvp, lavaOffset, p.particles, error)) {
         disableVulkan(error.c_str());
         return false;
     }
@@ -654,9 +725,19 @@ void CaveGlesRenderer::releaseGl(bool contextLost) {
         if (mProgOpaque) glDeleteProgram(mProgOpaque);
         if (mProgCutout) glDeleteProgram(mProgCutout);
         if (mQuadProg) glDeleteProgram(mQuadProg);
+        if (mProgParticle) glDeleteProgram(mProgParticle);
+        if (mDynVao) glDeleteVertexArrays(1, &mDynVao);
+        if (mDynVbo) glDeleteBuffers(1, &mDynVbo);
+        if (mWhiteTex) glDeleteTextures(1, &mWhiteTex);
+        for (GLuint tex : {mLoadingTex, mCardTex, mStudiosTex, mLogoTex[0], mLogoTex[1]})
+            if (tex) glDeleteTextures(1, &tex);
     }
     mCaveVao = mCaveVbo = mCaveIbo = mQuadVao = mQuadVbo = mAtlasTex = mFadeTex = 0;
-    mProgOpaque = mProgCutout = mQuadProg = 0;
+    mProgOpaque = mProgCutout = mQuadProg = mProgParticle = 0;
+    mDynVao = mDynVbo = mWhiteTex = 0;
+    mLoadingTex = mCardTex = mStudiosTex = 0;
+    mLogoTex = {};
+    mIntroUploaded = false;
     mFadeW = mFadeH = 0;
     for (auto& page : mPages) releaseTitlePage(page, contextLost);
     mTitleSettled = false;
@@ -673,7 +754,6 @@ void CaveGlesRenderer::destroy(bool contextLost) {
 // Title page streaming: decode on a worker thread, upload a bounded number of rows per frame.
 // ================================================================================================
 bool CaveGlesRenderer::titlePagesWanted(int page) const {
-    if (mOverlayMode) return mTitleInfo && page == mTitleInfo->restingPage();
     if (mTitleSettled && !mKeepTitleResident.load()) return mTitleInfo && page == mTitleInfo->restingPage();
     return true;
 }
@@ -778,6 +858,7 @@ bool CaveGlesRenderer::drawFrame(FrameParams const& p) {
     GlStateScope scope; // one save/restore for cave + title + capture
     drawCave(p);
     if (p.titleFrame >= 0 && p.titleAlpha > 0.01f && mTitleInfo && mTitleEnabled.load()) drawTitle(p);
+    if (p.intro.active && mIntroUploaded) drawIntro(p);
     if (p.captureBackground) captureFade(p.width, p.height);
     return true;
 }
@@ -786,7 +867,9 @@ void CaveGlesRenderer::drawCave(FrameParams const& p) {
     const glm::mat4 projection = glm::perspective(glm::radians(50.0f), p.width / p.height, 0.1f, 150.0f);
     const glm::mat4 mvp = projection * p.view;
     const float lava = lavaOffsetV(p.timeMs);
-    if (mVulkan && drawCaveVulkan(p, mvp, lava)) return;
+    // A backdrop picture hangs in the cave's own depth buffer: draw that frame with OpenGL ES (it is gone after ~1.5 s).
+    const bool backdropVisible = p.backdrop != FrameParams::Backdrop::None && p.backdropAlpha > 0.f;
+    if (mVulkan && !backdropVisible && drawCaveVulkan(p, mvp, lava)) return;
     drawCaveGl(p, mvp, lava);
 }
 
@@ -823,6 +906,116 @@ void CaveGlesRenderer::drawCaveGl(FrameParams const& p, glm::mat4 const& mvp, fl
         glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(mMesh.cutoutIndexCount), mIndexType,
                        reinterpret_cast<const void*>(static_cast<uintptr_t>(mMesh.opaqueIndexCount) * indexSize));
     }
+    // Pass 3: the picture in front of the cave (depth tested + written), then the particles on top.
+    if (p.backdrop != FrameParams::Backdrop::None && p.backdropAlpha > 0.f) drawBackdrop(p, mvp);
+    drawParticles(p.particles, mvp);
+}
+
+// ---- dynamic geometry: backdrop plane and particles --------------------------------------------------------
+void CaveGlesRenderer::drawDynamic(std::span<const CaveGpuVertex> vertices) {
+    if (vertices.empty()) return;
+    GLint prevArray = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArray);
+    glBindVertexArray(mDynVao);
+    glBindBuffer(GL_ARRAY_BUFFER, mDynVbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(CaveGpuVertex)), vertices.data(), GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevArray));
+}
+
+void CaveGlesRenderer::drawBackdrop(FrameParams const& p, glm::mat4 const& mvp) {
+    const GLuint tex = p.backdrop == FrameParams::Backdrop::Card ? mCardTex : mLoadingTex;
+    if (!tex) return;
+    const auto plane = caveBackdropVertices(p.width / p.height, p.backdropAlpha);
+    glUseProgram(mProgParticle);
+    glUniformMatrix4fv(mLocMvpParticle, 1, GL_FALSE, &mvp[0][0]);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawDynamic(plane);
+}
+
+void CaveGlesRenderer::drawParticles(std::span<const CaveGpuVertex> particles, glm::mat4 const& mvp) {
+    if (particles.empty()) return;
+    glUseProgram(mProgParticle);
+    glUniformMatrix4fv(mLocMvpParticle, 1, GL_FALSE, &mvp[0][0]);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, mAtlasTex);
+    glDisable(GL_DEPTH_TEST); // occlusion by the cave is decided on the CPU, like in the Windows version
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawDynamic(particles);
+}
+
+// ---- Mojang Studios intro overlay ---------------------------------------------------------------------------
+GLuint CaveGlesRenderer::uploadTexture(Rgba8Image const& image, GLenum filter, GLenum wrap) {
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, image.width, image.height);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, image.width, image.height, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, static_cast<GLint>(filter));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, static_cast<GLint>(wrap));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, static_cast<GLint>(wrap));
+    return tex;
+}
+
+// Screen-space rectangle (pixels, origin top-left) sampled from `tex`; `u,v,du,dv` address the texture top-down.
+// The textures hold premultiplied alpha, so the result is blended with (ONE, ONE_MINUS_SRC_ALPHA) and `r,g,b` tints it.
+void CaveGlesRenderer::drawQuad(float x, float y, float w, float h, float u, float v, float du, float dv, GLuint tex,
+                                float alpha, float r, float g, float b, float screenW, float screenH) {
+    glUseProgram(mQuadProg);
+    glUniform4f(mLocRect, x / screenW * 2.f - 1.f, 1.f - y / screenH * 2.f, w / screenW * 2.f, -h / screenH * 2.f);
+    glUniform4f(mLocUv, u, v, du, dv);
+    glUniform1f(mLocAlpha, alpha);
+    glUniform1f(mLocOpaque, 0.f);
+    glUniform3f(mLocTint, r, g, b);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindVertexArray(mQuadVao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUniform3f(mLocTint, 1.f, 1.f, 1.f);
+}
+
+void CaveGlesRenderer::drawIntro(FrameParams const& p) {
+    glViewport(0, 0, static_cast<GLsizei>(p.width), static_cast<GLsizei>(p.height));
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    // The original's dark overlay colour (30, 30, 31), then the logo frame and the STUDIOS text on top.
+    drawQuad(0.f, 0.f, p.width, p.height, 0.f, 0.f, 1.f, 1.f, mWhiteTex, p.intro.overlayAlpha, 30.f / 255.f, 30.f / 255.f,
+             31.f / 255.f, p.width, p.height);
+    const auto layout = introPlacement(p.width, p.height);
+    const float fade = p.intro.overlayAlpha;
+    if (const float alpha = p.intro.logoAlpha * fade; alpha > 0.f) {
+        const auto region = introLogoRegion(p.intro.logoFrame);
+        const GLuint tex = mLogoTex[region.page];
+        if (tex) drawQuad(layout.logoX, layout.logoY, layout.logoWidth, layout.logoHeight, region.u, region.v, region.width,
+                          region.height, tex, alpha, 1.f, 1.f, 1.f, p.width, p.height);
+    }
+    if (const float alpha = p.intro.studiosAlpha * fade; alpha > 0.f && mStudiosTex)
+        drawQuad(layout.studiosX, layout.studiosY, layout.studiosWidth, layout.studiosHeight, 0.f, 0.f, 1.f, 1.f, mStudiosTex,
+                 alpha, 1.f, 1.f, 1.f, p.width, p.height);
+}
+
+void CaveGlesRenderer::retireIntro() {
+    if (mIntroRetired) return;
+    mIntroRetired = true;
+    for (GLuint* tex : {&mCardTex, &mStudiosTex, &mLogoTex[0], &mLogoTex[1]})
+        if (*tex) { glDeleteTextures(1, tex); *tex = 0; }
+    mIntroCpu.card = Rgba8Image{};
+    mIntroCpu.studios = Rgba8Image{};
+    mIntroCpu.logo[0] = Rgba8Image{};
+    mIntroCpu.logo[1] = Rgba8Image{};
+    mIntroAvailable.store(false);
 }
 
 void CaveGlesRenderer::drawTitle(FrameParams const& p) {
@@ -921,29 +1114,6 @@ bool CaveGlesRenderer::renderFadeOverlay(float screenWidth, float screenHeight, 
     glViewport(0, 0, static_cast<GLsizei>(screenWidth), static_cast<GLsizei>(screenHeight));
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     drawFullscreenFade(overlayAlpha);
-    return true;
-}
-
-bool CaveGlesRenderer::renderTitleOverlay(float screenWidth, float screenHeight, float alpha, TitleLayout const& layout) {
-    if (!mTitleEnabled.load() || alpha <= 0.001f || !(screenWidth > 0.f) || !(screenHeight > 0.f)) return false;
-    mOverlayMode = true;
-    const bool ready = prepare() && mGlReady.load() && mTitleInfo;
-    if (!ready) {
-        mOverlayMode = false;
-        return false;
-    }
-    {
-        GlStateScope scope(/*withFramebuffer=*/true);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        FrameParams p;
-        p.width = screenWidth;
-        p.height = screenHeight;
-        p.titleFrame = mTitleInfo->restingFrame();
-        p.titleAlpha = alpha;
-        p.titleLayout = layout;
-        drawTitle(p); // streams the resting page on demand and skips the frame until it is resident
-    }
-    mOverlayMode = false;
     return true;
 }
 

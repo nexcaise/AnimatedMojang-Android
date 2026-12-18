@@ -38,6 +38,12 @@ jobs:
           for page in data["pages"]:
               assert os.path.getsize(f"{root}/{page['file']}") > 0
           print("Title atlas OK:", len(data["frames"]), "frames")
+          intro = "resources/textures/animated_mojang/intro/baked"
+          for name in ("mojang_logo_0.png", "mojang_logo_1.png", "studios.png", "loading_screen.png", "mojang_card.png"):
+              assert os.path.getsize(f"{intro}/{name}") > 0, name
+          assert os.path.getsize("resources/data/normal_cave.particles") > 0
+          assert os.path.getsize("resources/sounds/animated_mojang/startup.ogg") > 0
+          print("Intro assets OK")
           PY
       - name: Run renderer tests
         env:

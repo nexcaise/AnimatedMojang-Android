@@ -36,3 +36,9 @@ if [ -n "$(ldconfig -p 2>/dev/null | grep 'libvulkan.so.1')" ]; then
 else
     echo "== Vulkan renderer: skipped (no libvulkan.so.1 / Vulkan driver on this host)"
 fi
+
+# Timeline / intro / camera / particles / config schema / Mod Menu values / baked intro assets (no GPU needed).
+$CXX "$HERE/test_features.cpp" "$AM_ROOT/src/mod/ConfigIO.cpp" "$AM_ROOT/src/mod/ModMenuValues.cpp" \
+    "$AM_ROOT/src/scene/ImageDecode.cpp" -o "$OUT/features"
+echo "== features ported from the Windows build"
+"$OUT/features" | grep -E "FAIL|ALL|SOME"

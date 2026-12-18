@@ -15,13 +15,13 @@ namespace animated_mojang::scene {
 enum class CavePage { Main, Worlds, Settings, DressingRoom, Realms, Marketplace };
 using CavePose = std::array<float, 6>; // x, y, z, yaw, pitch, roll
 inline constexpr CavePose caveTitle{31, 13, 6, 21, -13, 0};
-inline constexpr CavePose caveWorlds{24, 15, 18, -24, -6, 0};
-inline constexpr CavePose caveSettings{26, 14, 20, -10, -8, 0};
+inline constexpr CavePose caveWorlds{23, 17, 15, -31, 7, 5};
+inline constexpr CavePose caveSettings{23, 13, 15, -15, -13, -5};
 // Dressing room frames the entrance ledge opposite the lava at (24,14,42).
 // Realms inherits the
 // previous dressing room (upstream account) view; marketplace faces the furnace.
 inline constexpr CavePose caveDressingRoom{20, 13, 37, 42, -4, 0};
-inline constexpr CavePose caveRealms{22, 14, 24, 15, -5, 0};
+inline constexpr CavePose caveRealms{18, 13, 18, 10, 0, 1};
 inline constexpr CavePose caveMarketplace{18, 13, 18, 79, 4, 0};
 inline constexpr CavePose caveOpeningStart{17, 13, 82, 0, 0, -90};
 inline constexpr CavePose caveOpeningTransfer{20, 12.8f, 44, 8, -5, -10};
@@ -61,26 +61,18 @@ inline std::optional<CavePage> cavePageForScreen(std::string_view name) {
     for (unsigned char c : name) if (std::isalnum(c)) key += static_cast<char>(std::tolower(c));
     // The SDL shell serves unrelated pages: inspect its annotation before trimming it.
     if (key.starts_with("nonscrollablesdlscreendressingroom")) return CavePage::DressingRoom;
-    if (isSocialDrawerScreen(name)) return std::nullopt; // overlay: keeps the current page and the title
     name = name.substr(0, name.find(" - "));
     key.clear();
     for (unsigned char c : name) if (std::isalnum(c)) key += static_cast<char>(std::tolower(c));
-    if (key == "startscreen" || key == "mainmenuscreen" || key == "mainmenu" || key == "prestart") return CavePage::Main;
-    if (key == "realmsscreen" || key == "realmspurchasescreen" || key == "realms" || key == "realmscreen"
-        || key.find("realm") != std::string::npos) return CavePage::Realms;
+    if (key == "startscreen" || key == "mainmenuscreen" || key == "mainmenu") return CavePage::Main;
     if (key == "playscreen" || key == "worldsscreen" || key == "worldselectscreen"
-        || key == "worldselectionscreen" || key == "createworldscreen" || key == "play" || key == "worlds"
-        || key.find("play") != std::string::npos || key.find("world") != std::string::npos) return CavePage::Worlds;
-    if (key == "settingsscreen" || key == "optionsscreen" || key == "settings" || key == "options"
-        || key == "globalresourcepackscreen" || key == "resourcepacksscreen"
-        || key.find("inbox") != std::string::npos) return CavePage::Settings;
+        || key == "worldselectionscreen" || key == "createworldscreen") return CavePage::Worlds;
+    if (key == "settingsscreen" || key == "optionsscreen" || key == "settings"
+        || key == "globalresourcepackscreen" || key == "resourcepacksscreen") return CavePage::Settings;
     if (key == "skinselectorscreen" || key == "skinpickerscreen" || key == "personascreen"
-        || key == "dressingroomscreen" || key == "dressingroom" || key == "profile"
-        || key.find("profile") != std::string::npos
-        || key.find("persona") != std::string::npos || key.find("dressing") != std::string::npos) return CavePage::DressingRoom;
-    if (key == "storedatadrivenscreen" || key == "storescreen" || key == "marketplacescreen"
-        || key == "marketplace" || key == "store"
-        || key.find("store") != std::string::npos || key.find("marketplace") != std::string::npos) return CavePage::Marketplace;
+        || key == "dressingroomscreen") return CavePage::DressingRoom;
+    if (key == "storedatadrivenscreen" || key == "storescreen" || key == "marketplacescreen") return CavePage::Marketplace;
+    if (key == "realmsscreen" || key == "realmspurchasescreen") return CavePage::Realms;
     return std::nullopt;
 }
 inline std::optional<CavePage> cavePageForRoute(std::string_view route) {
@@ -91,19 +83,17 @@ inline std::optional<CavePage> cavePageForRoute(std::string_view route) {
     const auto is = [&](std::string_view root) {
         return route == root || (route.starts_with(root) && route.size() > root.size() && route[root.size()] == '/');
     };
-    if (is("/pre-start") || route == "/pre-start") return std::nullopt;
-    if (isSocialDrawerRoute(route)) return std::nullopt; // overlay: keeps the current page and the title
-    if (is("/main-menu") || route == "start_screen" || route == "main_menu_screen") return CavePage::Main;
-    if (is("/realms") || is("/realm") || is("/play/realms") || is("/join-realms-server") || is("/post-to-realm-stories") || route.find("realm") != std::string_view::npos) return CavePage::Realms;
+    if (is("/main-menu")) return CavePage::Main;
+    if (is("/play") || is("/create-new-world") || is("/edit-world") || is("/start-from-template")) return CavePage::Worlds;
+    if (is("/oreui-settings") || is("/storage-settings")) return CavePage::Settings;
+    if (is("/dressing-room") || is("/sign-in-dressing-room")) return CavePage::DressingRoom;
+    if (is("/oreui-marketplace") || is("/sign-in-marketplace")) return CavePage::Marketplace;
+    if (is("/realms") || is("/join-realms-server") || is("/post-to-realm-stories")) return CavePage::Realms;
     for (auto root : {"/realms-pdp", "/realms-plan-picker-v1", "/realms-plan-picker-v2", "/realms-choose-realm",
             "/realms-choose-slot", "/realms-purchase-complete-v1", "/realms-purchase-complete-v2",
             "/realms-purchase-subscription-v1", "/realms-purchase-subscription-v2", "/realms-stories",
             "/realms-new-story", "/realms-story-comments", "/realms-stories-settings", "/realms-feed-notifiers"})
         if (is(root)) return CavePage::Realms;
-    if (is("/play") || is("/create-new-world") || is("/edit-world") || is("/start-from-template") || is("/worlds") || route.find("play") != std::string_view::npos || route.find("world") != std::string_view::npos) return CavePage::Worlds;
-    if (is("/oreui-settings") || is("/storage-settings") || is("/settings") || is("/options") || is("/inbox") || route.find("inbox") != std::string_view::npos || route.find("settings") != std::string_view::npos) return CavePage::Settings;
-    if (is("/persona") || is("/dressing-room") || is("/sign-in-dressing-room") || is("/profile") || is("/skin") || is("/users/me/profile") || route.find("persona") != std::string_view::npos || route.find("dressing") != std::string_view::npos || route.find("skin") != std::string_view::npos) return CavePage::DressingRoom;
-    if (is("/oreui-marketplace") || is("/sign-in-marketplace") || is("/marketplace") || is("/store") || route.find("marketplace") != std::string_view::npos || route.find("store") != std::string_view::npos) return CavePage::Marketplace;
     return std::nullopt;
 }
 struct CaveScreenIdentity {
@@ -170,6 +160,8 @@ struct CaveCameraFrame {
     std::uint64_t revision = 0;
     double motionTimeMs = 0;
     float loadingBackdropAlpha = 1;
+    // Android draws the replacement title itself; on Windows the title is a control of the main-menu screen and
+    // leaves with it. 1 on the main page, 0 on every other page, cross-fading with the camera transition.
     float titleAlpha = 1.0f;
 };
 class CaveCameraController {
@@ -189,7 +181,8 @@ public:
         ++revision;
     }
     CaveCameraFrame update(double nowMs, std::optional<CavePage> observedPage, Frame const& frame) {
-        if (!std::isfinite(nowMs)) return {pose, false, revision, motionTime, !observed && !openingDone ? 1.f : 0.f, page == CavePage::Main ? 1.f : 0.f};
+        if (!std::isfinite(nowMs))
+            return {pose, false, revision, motionTime, !observed && !openingDone ? 1.f : 0.f, page == CavePage::Main ? 1.f : 0.f};
         const double gap = lastTime >= 0 ? std::max(nowMs - lastTime, 0.0) : 0;
         // A stalled renderer cannot show new frames. Discard the blocked time
         // and resume with one ordinary frame instead of consuming 100ms at once.
@@ -198,40 +191,21 @@ public:
         clock += step;
         if (observed) motionTime += step;
         lastTime = std::max(lastTime, nowMs);
-    static constexpr double kPageTransitionDurationMs = 900.0;
-
+        // Resolve the old interpolation first, so interrupted transitions never jump.
+        if (transitionAt >= 0) {
+            const float t = cameraEase(static_cast<float>((clock - transitionAt) / 500.0));
+            for (std::size_t i = 0; i < pose.size(); ++i) pose[i] = start[i] + (target[i] - start[i]) * t;
+            if (clock - transitionAt >= 500) transitionAt = -1;
+        }
         if (observedPage && (!observed || *observedPage != page)) {
             page = *observedPage;
             if (page != CavePage::Main) openingDone = true;
             start = pose;
             target = cavePagePose(page);
             transitionAt = observed ? clock : -1;
-            if (!observed && (openingDone || frame.phase == Phase::MenuIdle)) {
-                pose = target;
-                transitionAt = -1;
-            }
+            if (!observed && (openingDone || frame.phase == Phase::MenuIdle)) pose = target;
             observed = true;
             ++revision;
-        }
-
-        // Smooth interpolation for all sub-menus and return to start screen
-        if (transitionAt >= 0) {
-            const float progress = std::clamp(static_cast<float>((clock - transitionAt) / kPageTransitionDurationMs), 0.0f, 1.0f);
-            const float t = cameraEase(progress);
-            for (std::size_t i = 0; i < pose.size(); ++i) {
-                if (i == 3) { // Yaw: take shortest angular path
-                    float deltaYaw = target[3] - start[3];
-                    while (deltaYaw > 180.f) deltaYaw -= 360.f;
-                    while (deltaYaw < -180.f) deltaYaw += 360.f;
-                    pose[3] = start[3] + deltaYaw * t;
-                } else {
-                    pose[i] = start[i] + (target[i] - start[i]) * t;
-                }
-            }
-            if (clock - transitionAt >= kPageTransitionDurationMs) {
-                pose = target;
-                transitionAt = -1;
-            }
         }
         bool moving = transitionAt >= 0;
         if (!observed && frame.phase == Phase::Waiting) {
@@ -253,24 +227,6 @@ public:
             }
             transitionAt = -1;
         }
-        float titleAlpha = 1.0f;
-        if (transitionAt >= 0) {
-            const float progress = std::clamp(static_cast<float>((clock - transitionAt) / kPageTransitionDurationMs), 0.0f, 1.0f);
-            const float easeProgress = cameraEase(progress);
-            if (page == CavePage::Main) {
-                titleAlpha = easeProgress;
-            } else {
-                titleAlpha = 1.0f - easeProgress;
-            }
-        } else {
-            titleAlpha = (page == CavePage::Main) ? 1.0f : 0.0f;
-        }
-        if (page == CavePage::Main && !openingDone) {
-            if (frame.phase == Phase::MenuOpening && frame.elapsedMs < 4000.0) {
-                titleAlpha = 0.0f;
-            }
-        }
-
         // The fixed world loading plane fades before the title
         // starts at 1880ms. Skip/replay use the same presentation clock.
         const float loadingAlpha = !observed && frame.phase == Phase::Waiting ? 1.f
@@ -278,6 +234,11 @@ public:
             ? frame.phase == Phase::Waiting ? 1.f
               : frame.phase == Phase::MenuOpening ? 1.f - Timeline::unit((frame.elapsedMs - 1000) / 500) : 0.f
             : 0.f;
+        float titleAlpha = page == CavePage::Main ? 1.f : 0.f;
+        if (transitionAt >= 0) {
+            const float eased = cameraEase(static_cast<float>((clock - transitionAt) / 500.0));
+            titleAlpha = page == CavePage::Main ? eased : 1.f - eased;
+        }
         return {pose, moving, revision, motionTime, loadingAlpha, titleAlpha};
     }
 };

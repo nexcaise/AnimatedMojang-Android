@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -36,7 +37,11 @@ public:
     // Renders one frame into the shared target (recreated when the size changes) and waits until the GPU
     // has finished, so the OpenGL side can sample it right away. `mvp` must use OpenGL clip conventions
     // (as glm::perspective produces); the conversion to Vulkan happens in the shader pipeline setup.
-    bool render(int width, int height, glm::mat4 const& mvp, float lavaOffsetV, std::string& error);
+    // `particles` is a triangle list in the cave vertex format (rgb = gray, a = opacity) drawn last, alpha blended and
+    // without depth test; at most kMaxParticleVertices are used.
+    static constexpr std::size_t kMaxParticleVertices = 8192;
+    bool render(int width, int height, glm::mat4 const& mvp, float lavaOffsetV, std::span<const CaveGpuVertex> particles,
+                std::string& error);
 
     // RGBA8 premultiplied-alpha image of the last render(); row 0 is the top of the picture.
     // Changes (together with targetGeneration()) whenever the target is recreated.

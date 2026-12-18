@@ -97,7 +97,8 @@ namespace {
     X(vkCmdPushConstants)                            \
     X(vkCmdSetViewport)                              \
     X(vkCmdSetScissor)                               \
-    X(vkCmdDrawIndexed)
+    X(vkCmdDrawIndexed)                              \
+    X(vkCmdDraw)
 
 struct Fns {
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
@@ -147,6 +148,10 @@ struct CaveVulkan::Impl {
     VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
     VkPipeline pipeOpaque = VK_NULL_HANDLE;
     VkPipeline pipeCutout = VK_NULL_HANDLE;
+    VkPipeline pipeParticle = VK_NULL_HANDLE;
+    VkBuffer particleBuf = VK_NULL_HANDLE;
+    VkDeviceMemory particleMem = VK_NULL_HANDLE;
+    void* particlePtr = nullptr;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet descSet = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
@@ -559,12 +564,20 @@ struct CaveVulkan::Impl {
         VkShaderModule vs = makeShader(vkshaders::kCaveVertSpv, vkshaders::kCaveVertSpvSize, why);
         VkShaderModule fsOpaque = vs ? makeShader(vkshaders::kCaveFragOpaqueSpv, vkshaders::kCaveFragOpaqueSpvSize, why) : VK_NULL_HANDLE;
         VkShaderModule fsCutout = fsOpaque ? makeShader(vkshaders::kCaveFragCutoutSpv, vkshaders::kCaveFragCutoutSpvSize, why) : VK_NULL_HANDLE;
-        bool ok = vs && fsOpaque && fsCutout;
-        if (ok) ok = makePipeline(vs, fsOpaque, false, pipeOpaque, why) && makePipeline(vs, fsCutout, true, pipeCutout, why);
-        if (vs) f.vkDestroyShaderModule(device, vs, nullptr);
-        if (fsOpaque) f.vkDestroyShaderModule(device, fsOpaque, nullptr);
-        if (fsCutout) f.vkDestroyShaderModule(device, fsCutout, nullptr);
+        VkShaderModule vsParticle = fsCutout ? makeShader(vkshaders::kCaveVertParticleSpv, vkshaders::kCaveVertParticleSpvSize, why) : VK_NULL_HANDLE;
+        VkShaderModule fsParticle = vsParticle ? makeShader(vkshaders::kCaveFragParticleSpv, vkshaders::kCaveFragParticleSpvSize, why) : VK_NULL_HANDLE;
+        bool ok = vs && fsOpaque && fsCutout && vsParticle && fsParticle;
+        if (ok)
+            ok = makePipeline(vs, fsOpaque, false, true, pipeOpaque, why) && makePipeline(vs, fsCutout, true, true, pipeCutout, why)
+              && makePipeline(vsParticle, fsParticle, true, false, pipeParticle, why);
+        for (VkShaderModule m : {vs, fsOpaque, fsCutout, vsParticle, fsParticle})
+            if (m) f.vkDestroyShaderModule(device, m, nullptr);
         if (!ok) return false;
+        if (!makeBuffer(sizeof(CaveGpuVertex) * kMaxParticleVertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, particleBuf, particleMem, why))
+            return false;
+        r = f.vkMapMemory(device, particleMem, 0, VK_WHOLE_SIZE, 0, &particlePtr);
+        if (r != VK_SUCCESS) return fail(why, vkText("vkMapMemory(particles)", r));
 
         VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -582,7 +595,7 @@ struct CaveVulkan::Impl {
         return r == VK_SUCCESS ? true : fail(why, vkText("vkCreateFence", r));
     }
 
-    bool makePipeline(VkShaderModule vs, VkShaderModule fs, bool cutout, VkPipeline& out, std::string& why) {
+    bool makePipeline(VkShaderModule vs, VkShaderModule fs, bool blend, bool depth, VkPipeline& out, std::string& why) {
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -622,14 +635,14 @@ struct CaveVulkan::Impl {
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        ds.depthTestEnable = VK_TRUE;
-        ds.depthWriteEnable = VK_TRUE;
+        ds.depthTestEnable = depth ? VK_TRUE : VK_FALSE; // particles are occluded on the CPU, like on Windows
+        ds.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
         ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
         VkPipelineColorBlendAttachmentState cba{};
         cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT
                            | VK_COLOR_COMPONENT_A_BIT;
-        if (cutout) {
+        if (blend) {
             // The target starts transparent, so keep it premultiplied: color blends as src.a, alpha accumulates
             // as "over". OpenGL then composites it with (ONE, ONE_MINUS_SRC_ALPHA).
             cba.blendEnable = VK_TRUE;
@@ -906,7 +919,8 @@ struct CaveVulkan::Impl {
     }
 
     // ---- one frame ---------------------------------------------------------------------------
-    bool renderFrame(int w, int h, glm::mat4 const& glMvp, float lavaOffsetV, std::string& why) {
+    bool renderFrame(int w, int h, glm::mat4 const& glMvp, float lavaOffsetV, std::span<const CaveGpuVertex> particles,
+                     std::string& why) {
         if (!ensureTarget(w, h, why)) return false;
         if (!beginCmd(why)) return false;
 
@@ -947,6 +961,13 @@ struct CaveVulkan::Impl {
         if (cutoutIndexCount) {
             f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeCutout);
             f.vkCmdDrawIndexed(cmd, cutoutIndexCount, 1, opaqueIndexCount, 0, 0);
+        }
+        if (!particles.empty()) {
+            const auto count = std::min(particles.size(), kMaxParticleVertices);
+            std::memcpy(particlePtr, particles.data(), count * sizeof(CaveGpuVertex)); // host-coherent, mapped for good
+            f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeParticle);
+            f.vkCmdBindVertexBuffers(cmd, 0, 1, &particleBuf, &zero);
+            f.vkCmdDraw(cmd, static_cast<std::uint32_t>(count), 1, 0, 0);
         }
         f.vkCmdEndRenderPass(cmd);
 
@@ -999,6 +1020,10 @@ struct CaveVulkan::Impl {
             if (cmdPool) f.vkDestroyCommandPool(device, cmdPool, nullptr);
             if (pipeOpaque) f.vkDestroyPipeline(device, pipeOpaque, nullptr);
             if (pipeCutout) f.vkDestroyPipeline(device, pipeCutout, nullptr);
+            if (pipeParticle) f.vkDestroyPipeline(device, pipeParticle, nullptr);
+            if (particlePtr) f.vkUnmapMemory(device, particleMem);
+            if (particleBuf) f.vkDestroyBuffer(device, particleBuf, nullptr);
+            if (particleMem) f.vkFreeMemory(device, particleMem, nullptr);
             if (pipeLayout) f.vkDestroyPipelineLayout(device, pipeLayout, nullptr);
             if (descPool) f.vkDestroyDescriptorPool(device, descPool, nullptr);
             if (setLayout) f.vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
@@ -1018,7 +1043,8 @@ struct CaveVulkan::Impl {
         device = VK_NULL_HANDLE;
         instance = VK_NULL_HANDLE;
         deviceFnsReady = false;
-        fence = VK_NULL_HANDLE; cmdPool = VK_NULL_HANDLE; pipeOpaque = pipeCutout = VK_NULL_HANDLE;
+        fence = VK_NULL_HANDLE; cmdPool = VK_NULL_HANDLE; pipeOpaque = pipeCutout = pipeParticle = VK_NULL_HANDLE;
+        particleBuf = VK_NULL_HANDLE; particleMem = VK_NULL_HANDLE; particlePtr = nullptr;
         pipeLayout = VK_NULL_HANDLE; descPool = VK_NULL_HANDLE; setLayout = VK_NULL_HANDLE;
         atlasView = VK_NULL_HANDLE; atlas = VK_NULL_HANDLE; atlasMem = VK_NULL_HANDLE;
         vbo = ibo = VK_NULL_HANDLE; vboMem = iboMem = VK_NULL_HANDLE;
@@ -1043,9 +1069,10 @@ bool CaveVulkan::initialize(CaveMeshCpu const& mesh, Rgba8Image const& atlas, st
     return true;
 }
 
-bool CaveVulkan::render(int width, int height, glm::mat4 const& mvp, float lavaOffsetV, std::string& error) {
+bool CaveVulkan::render(int width, int height, glm::mat4 const& mvp, float lavaOffsetV,
+                        std::span<const CaveGpuVertex> particles, std::string& error) {
     if (!mImpl) return fail(error, "Vulkan renderer is not initialized");
-    return mImpl->renderFrame(width, height, mvp, lavaOffsetV, error);
+    return mImpl->renderFrame(width, height, mvp, lavaOffsetV, particles, error);
 }
 
 AHardwareBuffer* CaveVulkan::sharedBuffer() const {

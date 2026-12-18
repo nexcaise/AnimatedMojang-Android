@@ -13,6 +13,8 @@ jobs = [
     ("kCaveVertSpv", "cave.vert", []),
     ("kCaveFragOpaqueSpv", "cave.frag", []),
     ("kCaveFragCutoutSpv", "cave.frag", ["-DCUTOUT=1"]),
+    ("kCaveVertParticleSpv", "cave.vert", ["-DPARTICLE=1"]),
+    ("kCaveFragParticleSpv", "cave.frag", ["-DPARTICLE=1"]),
 ]
 
 lines = [
